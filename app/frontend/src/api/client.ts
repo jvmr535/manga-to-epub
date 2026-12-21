@@ -157,6 +157,14 @@ export interface VolumeBuildResult {
   skippedChapters?: string[]
 }
 
+export interface BuildProgress {
+  phase: string // 'reading' | 'epub' | 'pdf' | 'sync' | 'done' | ''
+  label: string
+  current: number
+  total: number
+  percent: number // 0..100
+}
+
 export interface ChaptersResponse {
   manga: MangaInfo
   chapters: Chapter[]
@@ -202,6 +210,12 @@ export interface JobSummary {
   epubDirection?: EpubDirection
   exportFormat?: ExportFormat
   epubFiles?: string[]
+  /** Progresso transitório enquanto o backend monta EPUB/PDF após o download. */
+  buildPhase?: string
+  buildLabel?: string
+  buildCurrent?: number
+  buildTotal?: number
+  buildPercent?: number
 }
 
 export interface ChapterTask {
@@ -312,6 +326,7 @@ export type DownloadEventType =
   | 'progress'
   | 'chapter_start'
   | 'chapter_done'
+  | 'build_progress'
   | 'job_done'
   | 'epub_done'
   | 'error'
@@ -323,6 +338,8 @@ export interface DownloadEvent {
   page?: number
   totalPages?: number
   status?: JobStatus
+  phase?: string
+  percent?: number
   message?: string
 }
 
@@ -838,6 +855,80 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(b),
     }),
+  /** Monta volumes com streaming NDJSON de progresso em tempo real. */
+  buildAssembleVolumesStream: async (
+    b: VolumeBuildRequest,
+    onProgress: (p: BuildProgress) => void,
+  ): Promise<VolumeBuildResult> => {
+    const res = await fetch(`${API_BASE}/api/library/assemble/build/stream`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(b),
+    })
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      let msg = text
+      try {
+        const parsed = JSON.parse(text) as { error?: string }
+        if (parsed.error) msg = parsed.error
+      } catch {
+        // non-JSON
+      }
+      throw new Error(msg || `${res.status} ${res.statusText}`)
+    }
+    if (!res.body) {
+      return api.buildAssembleVolumes(b)
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let finalResult: VolumeBuildResult | null = null
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line) continue
+        const msg = JSON.parse(line) as
+          | ({ type: 'progress' } & BuildProgress)
+          | { type: 'done'; result: VolumeBuildResult }
+          | { type: 'error'; error: string }
+        if (msg.type === 'progress') {
+          onProgress({
+            phase: msg.phase,
+            label: msg.label,
+            current: msg.current,
+            total: msg.total,
+            percent: msg.percent,
+          })
+        } else if (msg.type === 'error') {
+          throw new Error(msg.error || 'Erro ao montar volumes')
+        } else if (msg.type === 'done') {
+          finalResult = msg.result
+        }
+      }
+    }
+    const tail = buffer.trim()
+    if (tail) {
+      const msg = JSON.parse(tail) as
+        | ({ type: 'progress' } & BuildProgress)
+        | { type: 'done'; result: VolumeBuildResult }
+        | { type: 'error'; error: string }
+      if (msg.type === 'error') {
+        throw new Error(msg.error || 'Erro ao montar volumes')
+      }
+      if (msg.type === 'done') {
+        finalResult = msg.result
+      }
+    }
+    if (!finalResult) {
+      throw new Error('Resposta incompleta do servidor durante a montagem')
+    }
+    return finalResult
+  },
   // ── Editor "Consertar da pasta" (pasta de mangá arbitrária no disco) ──────────
   /** Abre o seletor nativo e devolve a pasta escolhida ("" se cancelado). */
   folderPick: () =>

@@ -48,6 +48,7 @@ type BookConfig struct {
 	Language    string
 	Modified    time.Time
 	Chapters    []Chapter
+	OnProgress  func(current, total int) // optional callback invoked as pages are processed
 }
 
 // WriteFile builds the PDF and writes it atomically to path.
@@ -81,6 +82,17 @@ type imgPage struct {
 // per manga image (no margins, exact aspect ratio).
 func Build(cfg BookConfig) ([]byte, error) {
 	var pages []imgPage
+	totalInputPages := 0
+	if cfg.OnProgress != nil {
+		for _, ch := range cfg.Chapters {
+			for _, p := range ch.Pages {
+				if len(p.Data) > 0 {
+					totalInputPages++
+				}
+			}
+		}
+	}
+	processedPages := 0
 	for _, ch := range cfg.Chapters {
 		for _, p := range ch.Pages {
 			if len(p.Data) == 0 {
@@ -91,6 +103,10 @@ func Build(cfg BookConfig) ([]byte, error) {
 				return nil, fmt.Errorf("pdf page %q: %w", p.Name, err)
 			}
 			pages = append(pages, ip)
+			processedPages++
+			if cfg.OnProgress != nil {
+				cfg.OnProgress(processedPages, totalInputPages)
+			}
 		}
 	}
 	if len(pages) == 0 {

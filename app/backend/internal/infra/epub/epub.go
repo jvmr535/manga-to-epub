@@ -54,6 +54,7 @@ type BookConfig struct {
 	Direction   string    // "rtl" (default) or "ltr"
 	Modified    time.Time // UTC modification timestamp (default time.Now().UTC())
 	Chapters    []Chapter
+	OnProgress  func(current, total int) // optional callback invoked as pages are processed
 }
 
 // WriteFile builds the EPUB and writes it atomically to path.
@@ -96,6 +97,18 @@ func Build(cfg BookConfig) ([]byte, error) {
 	var pages []flatPage
 	var toc []tocEntry
 
+	totalInputPages := 0
+	if cfg.OnProgress != nil {
+		for _, ch := range cfg.Chapters {
+			for _, p := range ch.Pages {
+				if len(p.Data) > 0 {
+					totalInputPages++
+				}
+			}
+		}
+	}
+	processedPages := 0
+
 	for _, ch := range cfg.Chapters {
 		firstIdx := len(pages) + 1
 		added := 0
@@ -126,6 +139,10 @@ func Build(cfg BookConfig) ([]byte, error) {
 				data:     imgData,
 			})
 			added++
+			processedPages++
+			if cfg.OnProgress != nil {
+				cfg.OnProgress(processedPages, totalInputPages)
+			}
 		}
 		if added > 0 {
 			title := strings.TrimSpace(ch.Title)

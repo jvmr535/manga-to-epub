@@ -140,6 +140,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/library/status", s.libraryStatus)
 	s.mux.HandleFunc("POST /api/library/assemble/analyze", s.analyzeAssembleVolumes)
 	s.mux.HandleFunc("POST /api/library/assemble/build", s.buildAssembleVolumes)
+	s.mux.HandleFunc("POST /api/library/assemble/build/stream", s.buildAssembleVolumesStream)
 	// Montagens salvas — persistência dos volumes montados na tela da obra.
 	s.mux.HandleFunc("GET /api/mounts", s.listMounts)
 	s.mux.HandleFunc("DELETE /api/mounts", s.clearMounts)
@@ -1223,6 +1224,59 @@ func (s *Server) buildAssembleVolumes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// buildAssembleVolumesStream streams NDJSON progress updates while assembling
+// local chapter EPUBs from Issues/ into Volumes/.
+func (s *Server) buildAssembleVolumesStream(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VolumeAssembler == nil {
+		writeError(w, http.StatusNotImplemented, "volume assembler unavailable")
+		return
+	}
+	var req domain.VolumeBuildRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Author) == "" || strings.TrimSpace(req.WorkName) == "" || len(req.Volumes) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.Format == "" && s.deps.Settings != nil {
+		req.Format = s.deps.Settings.EpubSettings().Format
+	}
+
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	enc := json.NewEncoder(w)
+	writeLine := func(v any) {
+		_ = enc.Encode(v)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	res, err := s.deps.VolumeAssembler.BuildWithProgress(r.Context(), req, func(p domain.ExportProgress) {
+		writeLine(map[string]any{
+			"type":    "progress",
+			"phase":   p.Phase,
+			"label":   p.Label,
+			"current": p.Current,
+			"total":   p.Total,
+			"percent": p.Percent,
+		})
+	})
+	if err != nil {
+		writeLine(map[string]any{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		return
+	}
+	writeLine(map[string]any{
+		"type":   "done",
+		"result": res,
+	})
 }
 
 // exportFolderEpub gera EPUB(s) para uma pasta arbitrária de mangá no disco.

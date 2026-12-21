@@ -238,6 +238,25 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 		return c.Folder == opts.Chapter || c.Number == opts.Chapter
 	}
 
+	emitProgress := func(phase, label string, current, total, percent int) {
+		if opts.OnProgress == nil {
+			return
+		}
+		if percent < 0 {
+			percent = 0
+		}
+		if percent > 100 {
+			percent = 100
+		}
+		opts.OnProgress(domain.ExportProgress{
+			Phase:   phase,
+			Label:   label,
+			Current: current,
+			Total:   total,
+			Percent: percent,
+		})
+	}
+
 	writeBook := func(title, seriesIndex string, chapters []epub.Chapter) error {
 		totalPages := 0
 		for _, ch := range chapters {
@@ -261,6 +280,12 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				}
 			}
 
+			epubStart, epubEnd := 20, 100
+			if wantPDF {
+				epubEnd = 60
+			}
+			emitProgress("epub", fmt.Sprintf("Montando %s (EPUB)…", title), 0, totalPages, epubStart)
+
 			cfg := epub.BookConfig{
 				ID:          id,
 				Title:       title,
@@ -275,6 +300,13 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				Language:    language,
 				Direction:   dir,
 				Chapters:    chapters,
+				OnProgress: func(cur, tot int) {
+					if tot <= 0 {
+						return
+					}
+					pct := epubStart + (cur*(epubEnd-epubStart))/tot
+					emitProgress("epub", fmt.Sprintf("Montando %s (EPUB) — pág. %d/%d", title, cur, tot), cur, tot, pct)
+				},
 			}
 			if err := epub.WriteFile(outPath, cfg); err != nil {
 				return err
@@ -285,6 +317,12 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 		if wantPDF {
 			pdfName := fmt.Sprintf("%s - %s.pdf", cleanTitle, authorDir)
 			pdfPath := filepath.Join(outRoot, pdfName)
+			pdfStart, pdfEnd := 20, 100
+			if wantEpub {
+				pdfStart = 60
+			}
+			emitProgress("pdf", fmt.Sprintf("Montando %s (PDF)…", title), 0, totalPages, pdfStart)
+
 			pdfChapters := make([]pdf.Chapter, 0, len(chapters))
 			for _, ch := range chapters {
 				pages := make([]pdf.Page, 0, len(ch.Pages))
@@ -308,6 +346,13 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				Subjects:    subjects,
 				Language:    language,
 				Chapters:    pdfChapters,
+				OnProgress: func(cur, tot int) {
+					if tot <= 0 {
+						return
+					}
+					pct := pdfStart + (cur*(pdfEnd-pdfStart))/tot
+					emitProgress("pdf", fmt.Sprintf("Montando %s (PDF) — pág. %d/%d", title, cur, tot), cur, tot, pct)
+				},
 			}
 			if err := pdf.WriteFile(pdfPath, pdfCfg); err != nil {
 				return err
@@ -324,9 +369,20 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				continue
 			}
 			var chapters []epub.Chapter
+			totalCh := 0
+			for _, ch := range vol.Chapters {
+				if chMatches(ch) {
+					totalCh++
+				}
+			}
+			doneCh := 0
 			for _, ch := range vol.Chapters {
 				if !chMatches(ch) {
 					continue
+				}
+				doneCh++
+				if totalCh > 0 {
+					emitProgress("reading", fmt.Sprintf("Lendo %s (%s)…", ch.Folder, vol.Name), doneCh, totalCh, (doneCh*20)/totalCh)
 				}
 				ec, err := loadChapter(vol.Folder, ch)
 				if err != nil {
@@ -347,9 +403,20 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 		}
 		if opts.Volume == "" && len(tree.Loose) > 0 {
 			var chapters []epub.Chapter
+			totalCh := 0
+			for _, ch := range tree.Loose {
+				if chMatches(ch) {
+					totalCh++
+				}
+			}
+			doneCh := 0
 			for _, ch := range tree.Loose {
 				if !chMatches(ch) {
 					continue
+				}
+				doneCh++
+				if totalCh > 0 {
+					emitProgress("reading", fmt.Sprintf("Lendo %s…", ch.Folder), doneCh, totalCh, (doneCh*20)/totalCh)
 				}
 				ec, err := loadChapter("", ch)
 				if err != nil {
@@ -375,6 +442,7 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				if !chMatches(ch) {
 					continue
 				}
+				emitProgress("reading", fmt.Sprintf("Lendo %s…", ch.Folder), 0, 1, 10)
 				ec, err := loadChapter(vol.Folder, ch)
 				if err != nil {
 					return res, fmt.Errorf("epub ler %s/%s: %w", vol.Name, ch.Folder, err)
@@ -393,6 +461,7 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				if !chMatches(ch) {
 					continue
 				}
+				emitProgress("reading", fmt.Sprintf("Lendo %s…", ch.Folder), 0, 1, 10)
 				ec, err := loadChapter("", ch)
 				if err != nil {
 					return res, fmt.Errorf("epub ler %s: %w", ch.Folder, err)

@@ -34,6 +34,7 @@ import {
 } from 'lucide-react'
 import {
   api,
+  type BuildProgress,
   type ChapterTask,
   type DownloadRequest,
   type EpubDirection,
@@ -145,6 +146,8 @@ function DownloadsPage() {
   const [currentChapters, setCurrentChapters] = useState<Record<string, string>>(
     {},
   )
+  // Progresso live de montagem de volume (EPUB/PDF) após os capítulos terminarem.
+  const [buildMap, setBuildMap] = useState<Record<string, BuildProgress>>({})
   // Aviso rápido quando a geração automática de EPUB termina.
   const [epubToast, setEpubToast] = useState<{
     jobId: string
@@ -232,7 +235,23 @@ function DownloadsPage() {
           },
         },
       }))
+    } else if (e.type === 'build_progress') {
+      setBuildMap((prev) => ({
+        ...prev,
+        [e.jobId]: {
+          phase: e.phase || 'epub',
+          label: e.message || 'Montando volume…',
+          current: e.page ?? 0,
+          total: e.totalPages ?? 0,
+          percent: e.percent ?? 0,
+        },
+      }))
     } else if (e.type === 'epub_done') {
+      setBuildMap((prev) => {
+        const next = { ...prev }
+        delete next[e.jobId]
+        return next
+      })
       setEpubToast({
         jobId: e.jobId,
         message: e.message || 'EPUB gerado com sucesso!',
@@ -254,6 +273,11 @@ function DownloadsPage() {
     } else {
       if (e.type === 'job_done') {
         setCurrentChapters((prev) => {
+          const next = { ...prev }
+          delete next[e.jobId]
+          return next
+        })
+        setBuildMap((prev) => {
           const next = { ...prev }
           delete next[e.jobId]
           return next
@@ -609,6 +633,7 @@ function DownloadsPage() {
             jobs={list}
             progressMap={progressMap}
             currentChapters={currentChapters}
+            buildMap={buildMap}
             epubToast={epubToast}
             onDismissToast={() => setEpubToast(null)}
             errors={liveErrors}
@@ -641,6 +666,7 @@ function DownloadsPage() {
                     key={g.jobs[0].jobId}
                     job={g.jobs[0]}
                     jobProgress={progressMap[g.jobs[0].jobId] ?? {}}
+                    buildProgress={buildMap[g.jobs[0].jobId]}
                     listTick={listTick}
                     onPause={() => void pause(g.jobs[0].jobId)}
                     onCancel={() => void cancel(g.jobs[0].jobId)}
@@ -653,6 +679,7 @@ function DownloadsPage() {
                     key={g.key}
                     group={g}
                     progressMap={progressMap}
+                    buildMap={buildMap}
                     listTick={listTick}
                     onPause={(id) => void pause(id)}
                     onCancel={(id) => void cancel(id)}
@@ -1692,6 +1719,7 @@ function groupByManga(jobs: JobSummary[]): MangaGroup[] {
 function MangaCard({
   group,
   progressMap,
+  buildMap,
   listTick,
   onPause,
   onCancel,
@@ -1701,6 +1729,7 @@ function MangaCard({
 }: {
   group: MangaGroup
   progressMap: LiveProgress
+  buildMap: Record<string, BuildProgress>
   listTick: number
   onPause: (id: string) => void
   onCancel: (id: string) => void
@@ -1713,10 +1742,25 @@ function MangaCard({
   // Scroll infinito dos volumes: revela os downloads em lotes.
   const { visible, sentinelRef, hasMore } = useIncremental(group.jobs, 8)
 
+  const buildingJob = group.jobs.find((j) => buildMap[j.jobId] || j.buildPhase)
+  const buildingState: BuildProgress | null = buildingJob
+    ? buildMap[buildingJob.jobId] ??
+      (buildingJob.buildPhase
+        ? {
+            phase: buildingJob.buildPhase,
+            label: buildingJob.buildLabel ?? 'Montando volume…',
+            current: buildingJob.buildCurrent ?? 0,
+            total: buildingJob.buildTotal ?? 0,
+            percent: buildingJob.buildPercent ?? 0,
+          }
+        : null)
+    : null
+
   const pct =
     group.totalChapters > 0
       ? (group.completedChapters / group.totalChapters) * 100
       : 0
+  const displayPct = buildingState ? buildingState.percent : pct
   // Status agregado só para colorir a barra do mangá.
   const status: JobStatus =
     group.activeCount > 0
@@ -1763,12 +1807,17 @@ function MangaCard({
             <span className="font-mono text-[11px] text-neutral-500">
               {group.completedChapters}/{group.totalChapters} cap.
             </span>
-            {group.activeCount > 0 && (
+            {buildingState ? (
+              <span className="flex items-center gap-1 rounded border border-amber-800/60 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                <Layers size={9} className="animate-pulse" aria-hidden="true" />
+                Montando {Math.round(buildingState.percent)}%
+              </span>
+            ) : group.activeCount > 0 ? (
               <span className="flex items-center gap-1 rounded border border-sky-900/60 bg-sky-950/40 px-1.5 py-0.5 font-mono text-[10px] text-sky-400">
                 <Loader2 size={9} className="animate-spin" aria-hidden="true" />
                 {group.activeCount} ativo{group.activeCount !== 1 ? 's' : ''}
               </span>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -1777,18 +1826,24 @@ function MangaCard({
           <div
             className="h-1 overflow-hidden rounded-full bg-neutral-800"
             role="progressbar"
-            aria-valuenow={Math.round(pct)}
+            aria-valuenow={Math.round(displayPct)}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-label={`Progresso de ${group.title}: ${Math.round(pct)}%`}
+            aria-label={
+              buildingState
+                ? `Montando ${group.title}: ${Math.round(displayPct)}%`
+                : `Progresso de ${group.title}: ${Math.round(displayPct)}%`
+            }
           >
             <div
-              className={`h-full transition-all duration-500 ${jobBarClass(status)}`}
-              style={{ width: `${pct}%` }}
+              className={`h-full transition-all duration-500 ${buildingState ? 'bg-gradient-to-r from-amber-500 to-yellow-400' : jobBarClass(status)}`}
+              style={{ width: `${Math.max(buildingState ? 2 : 0, displayPct)}%` }}
             />
           </div>
-          <p className="mt-0.5 text-right font-mono text-[10px] text-neutral-600">
-            {Math.round(pct)}%
+          <p
+            className={`mt-0.5 text-right font-mono text-[10px] ${buildingState ? 'text-amber-300' : 'text-neutral-600'}`}
+          >
+            {Math.round(displayPct)}%
           </p>
         </div>
 
@@ -1867,6 +1922,7 @@ function MangaCard({
                   key={job.jobId}
                   job={job}
                   jobProgress={progressMap[job.jobId] ?? {}}
+                  buildProgress={buildMap[job.jobId]}
                   listTick={listTick}
                   onPause={() => onPause(job.jobId)}
                   onCancel={() => onCancel(job.jobId)}
@@ -1896,6 +1952,7 @@ function MangaCard({
 interface JobCardProps {
   job: JobSummary
   jobProgress: Record<string, ChapterProgress>
+  buildProgress?: BuildProgress
   listTick: number
   onPause: () => void
   onCancel: () => void
@@ -1949,6 +2006,7 @@ function taskRange(tasks: ChapterTask[]): string {
 function JobCard({
   job,
   jobProgress,
+  buildProgress,
   listTick,
   onPause,
   onCancel,
@@ -2001,10 +2059,27 @@ function JobCard({
     return diskCoversFromTree(jobTree, job.jobId, listTick)[volNums[0]] ?? null
   }, [jobTree, job.jobId, volNums, listTick])
 
+  const liveBuild: BuildProgress | null =
+    buildProgress ??
+    (job.buildPhase
+      ? {
+          phase: job.buildPhase,
+          label: job.buildLabel ?? 'Montando volume…',
+          current: job.buildCurrent ?? 0,
+          total: job.buildTotal ?? 0,
+          percent: job.buildPercent ?? 0,
+        }
+      : null)
+  const isBuilding = liveBuild !== null
+  const buildPct = liveBuild
+    ? Math.max(0, Math.min(100, Math.round(liveBuild.percent)))
+    : 0
+
   const pct =
     job.totalChapters > 0
       ? (job.completedChapters / job.totalChapters) * 100
       : 0
+  const displayPct = isBuilding ? buildPct : pct
   const active = job.status === 'running' || job.status === 'queued'
   const paused = job.status === 'paused'
   const missing = job.totalChapters - job.completedChapters
@@ -2047,8 +2122,9 @@ function JobCard({
       ).length
     : 0
 
-  const cardBorderClass =
-    job.status === 'running'
+  const cardBorderClass = isBuilding
+    ? 'border-amber-700/60'
+    : job.status === 'running'
       ? 'border-sky-900/50'
       : job.status === 'completed'
         ? 'border-emerald-900/40'
@@ -2056,8 +2132,11 @@ function JobCard({
           ? 'border-red-900/40'
           : 'border-neutral-800'
 
-  const cardGlowClass =
-    job.status === 'running' ? 'shadow-[0_0_18px_rgba(14,165,233,0.07)]' : ''
+  const cardGlowClass = isBuilding
+    ? 'shadow-[0_0_18px_rgba(245,158,11,0.1)]'
+    : job.status === 'running'
+      ? 'shadow-[0_0_18px_rgba(14,165,233,0.07)]'
+      : ''
 
   return (
     <div
@@ -2072,7 +2151,15 @@ function JobCard({
         aria-controls={`job-tasks-${job.jobId}`}
       >
         <div className="mt-px shrink-0">
-          <StatusIcon status={job.status} size={15} />
+          {isBuilding ? (
+            <Layers
+              size={15}
+              className="animate-pulse text-amber-400"
+              aria-label="Montando volume"
+            />
+          ) : (
+            <StatusIcon status={job.status} size={15} />
+          )}
         </div>
 
         {/* Miniatura do volume: capa real quando já no disco, senão o número. */}
@@ -2102,11 +2189,17 @@ function JobCard({
             {volumeLabel}
           </p>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-            <span
-              className={`font-mono text-[11px] ${STATUS_COLOR[job.status] ?? 'text-neutral-500'}`}
-            >
-              {STATUS_LABEL[job.status] ?? job.status}
-            </span>
+            {isBuilding ? (
+              <span className="font-mono text-[11px] font-medium text-amber-300">
+                Montando volume
+              </span>
+            ) : (
+              <span
+                className={`font-mono text-[11px] ${STATUS_COLOR[job.status] ?? 'text-neutral-500'}`}
+              >
+                {STATUS_LABEL[job.status] ?? job.status}
+              </span>
+            )}
             <span
               className="font-mono text-[11px] text-neutral-700"
               aria-hidden="true"
@@ -2114,7 +2207,9 @@ function JobCard({
               ·
             </span>
             <span className="font-mono text-[11px] text-neutral-500">
-              {job.completedChapters}/{job.totalChapters} cap.
+              {isBuilding
+                ? liveBuild.label || 'Empacotando páginas…'
+                : `${job.completedChapters}/${job.totalChapters} cap.`}
             </span>
             {canRetry && (
               <>
@@ -2137,18 +2232,24 @@ function JobCard({
           <div
             className="h-1 overflow-hidden rounded-full bg-neutral-800"
             role="progressbar"
-            aria-valuenow={Math.round(pct)}
+            aria-valuenow={Math.round(displayPct)}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-label={`Progresso: ${Math.round(pct)}%`}
+            aria-label={
+              isBuilding
+                ? `Montando volume: ${Math.round(displayPct)}%`
+                : `Progresso: ${Math.round(displayPct)}%`
+            }
           >
             <div
-              className={`h-full transition-all duration-500 ${jobBarClass(job.status)}`}
-              style={{ width: `${pct}%` }}
+              className={`h-full transition-all duration-500 ${isBuilding ? 'bg-gradient-to-r from-amber-500 to-yellow-400' : jobBarClass(job.status)}`}
+              style={{ width: `${Math.max(isBuilding ? 2 : 0, displayPct)}%` }}
             />
           </div>
-          <p className="mt-0.5 text-right font-mono text-[10px] text-neutral-600">
-            {Math.round(pct)}%
+          <p
+            className={`mt-0.5 text-right font-mono text-[10px] ${isBuilding ? 'text-amber-300' : 'text-neutral-600'}`}
+          >
+            {Math.round(displayPct)}%
           </p>
         </div>
 
@@ -2225,15 +2326,20 @@ function JobCard({
         <div
           className="h-1 overflow-hidden rounded-full bg-neutral-800"
           role="progressbar"
-          aria-valuenow={Math.round(pct)}
+          aria-valuenow={Math.round(displayPct)}
           aria-valuemin={0}
           aria-valuemax={100}
         >
           <div
-            className={`h-full transition-all duration-500 ${jobBarClass(job.status)}`}
-            style={{ width: `${pct}%` }}
+            className={`h-full transition-all duration-500 ${isBuilding ? 'bg-gradient-to-r from-amber-500 to-yellow-400' : jobBarClass(job.status)}`}
+            style={{ width: `${Math.max(isBuilding ? 2 : 0, displayPct)}%` }}
           />
         </div>
+        {isBuilding && (
+          <p className="mt-1 font-mono text-[10px] text-amber-300">
+            Montando volume · {Math.round(displayPct)}%
+          </p>
+        )}
       </div>
 
       {/* Popup de progresso: capítulos do volume, agrupados */}
@@ -2292,6 +2398,34 @@ function JobCard({
               id={`job-tasks-${job.jobId}`}
               className="min-h-0 flex-1 overflow-y-auto p-4"
             >
+              {isBuilding && liveBuild && (
+                <div className="mb-3 space-y-2 rounded-lg border border-amber-700/60 bg-amber-950/30 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="flex items-center gap-1.5 font-semibold text-amber-300">
+                      <Layers size={13} className="animate-pulse" aria-hidden="true" />
+                      {liveBuild.label || 'Montando arquivo do volume…'}
+                    </span>
+                    <span className="font-mono font-semibold text-amber-200">
+                      {buildPct}%
+                    </span>
+                  </div>
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full bg-neutral-800"
+                    role="progressbar"
+                    aria-valuenow={buildPct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 transition-all duration-300"
+                      style={{ width: `${Math.max(2, buildPct)}%` }}
+                    />
+                  </div>
+                  <p className="font-mono text-[10px] text-amber-200/75">
+                    Download dos capítulos finalizado (100%). Montando o volume final — aguarde.
+                  </p>
+                </div>
+              )}
           {/* Conferir na pasta real (o histórico pode dizer baixado à toa) */}
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <button

@@ -228,7 +228,13 @@ func (a *VolumeAssembler) Analyze(ctx context.Context, req VolumeAnalyzeRequest)
 // Build assembles the requested volumes by extracting ordered pages from the
 // local chapter EPUBs in Issues/ and writing new volume files into Volumes/.
 // Files inside Issues/ are never modified or deleted.
-func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest) (domain.VolumeBuildResult, error) {
+func (a *VolumeAssembler) Build(ctx context.Context, req domain.VolumeBuildRequest) (domain.VolumeBuildResult, error) {
+	return a.BuildWithProgress(ctx, req, nil)
+}
+
+// BuildWithProgress behaves like Build and optionally reports incremental progress
+// as local chapters are read and volume EPUB/PDF files are assembled.
+func (a *VolumeAssembler) BuildWithProgress(_ context.Context, req domain.VolumeBuildRequest, onProgress func(domain.ExportProgress)) (domain.VolumeBuildResult, error) {
 	if len(req.Volumes) == 0 {
 		return domain.VolumeBuildResult{}, fmt.Errorf("nenhum volume selecionado para montagem")
 	}
@@ -260,8 +266,49 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 		IssuesPreserved: true,
 	}
 	skippedSet := map[string]bool{}
+	totalVols := len(req.Volumes)
+	lastPct := -1
+	lastPhase := ""
+	lastLabel := ""
+	emit := func(phase, label string, current, total, percent int) {
+		if onProgress == nil {
+			return
+		}
+		if percent < 0 {
+			percent = 0
+		}
+		if percent > 100 {
+			percent = 100
+		}
+		if percent == lastPct && phase == lastPhase && label == lastLabel {
+			return
+		}
+		lastPct = percent
+		lastPhase = phase
+		lastLabel = label
+		onProgress(domain.ExportProgress{
+			Phase:   phase,
+			Label:   label,
+			Current: current,
+			Total:   total,
+			Percent: percent,
+		})
+	}
 
-	for _, vol := range req.Volumes {
+	for vi, vol := range req.Volumes {
+		volStart := (vi * 96) / totalVols
+		volEnd := ((vi + 1) * 96) / totalVols
+		volSpan := volEnd - volStart
+		if volSpan < 1 {
+			volSpan = 1
+		}
+		readEnd := volStart + (volSpan*40)/100
+		seriesIdxPreview := extractFirstNumber(vol.Number)
+		if seriesIdxPreview == "" {
+			seriesIdxPreview = extractFirstNumber(vol.Label)
+		}
+		volTagPreview := formatVolTag(seriesIdxPreview, vol.Label)
+
 		chNums := make([]string, 0, len(vol.Chapters))
 		seenCh := map[string]bool{}
 		for _, raw := range vol.Chapters {
@@ -278,7 +325,12 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 		var fallbackMeta epub.BookMetadata
 		hasFallbackMeta := false
 
-		for _, num := range chNums {
+		for ci, num := range chNums {
+			readPct := volStart
+			if len(chNums) > 0 {
+				readPct = volStart + ((ci)*(readEnd-volStart))/len(chNums)
+			}
+			emit("reading", fmt.Sprintf("Lendo Cap %s (%s)…", num, volTagPreview), ci+1, len(chNums), readPct)
 			epubPath, ok := localByNum[num]
 			if !ok {
 				if !skippedSet[num] {
@@ -314,6 +366,10 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 		volTag := formatVolTag(seriesIdx, vol.Label)
 		bookTitle := fmt.Sprintf("%s %s", strings.ToUpper(workTitle), volTag)
 		cleanTitle := a.cleanName(bookTitle)
+		totalPages := 0
+		for _, ch := range chapters {
+			totalPages += len(ch.Pages)
+		}
 
 		authors, artists, subjects := fallbackMeta.Authors, fallbackMeta.Artists, fallbackMeta.Subjects
 		description, date, publisher, language := fallbackMeta.Description, fallbackMeta.Date, fallbackMeta.Publisher, fallbackMeta.Language
@@ -357,6 +413,11 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 		if wantEpub {
 			fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
 			outPath := filepath.Join(outRoot, fileName)
+			epubStart, epubEnd := readEnd, volEnd
+			if wantPDF {
+				epubEnd = readEnd + (volEnd-readEnd)/2
+			}
+			emit("epub", fmt.Sprintf("Montando %s (EPUB)…", volTag), 0, totalPages, epubStart)
 			cfg := epub.BookConfig{
 				ID:          bookID,
 				Title:       bookTitle,
@@ -371,6 +432,13 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 				Language:    language,
 				Direction:   dir,
 				Chapters:    chapters,
+				OnProgress: func(cur, tot int) {
+					if tot <= 0 {
+						return
+					}
+					pct := epubStart + (cur*(epubEnd-epubStart))/tot
+					emit("epub", fmt.Sprintf("Montando %s (EPUB) — pág. %d/%d", volTag, cur, tot), cur, tot, pct)
+				},
 			}
 			if err := epub.WriteFile(outPath, cfg); err != nil {
 				return res, err
@@ -382,6 +450,11 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 		if wantPDF {
 			pdfName := fmt.Sprintf("%s - %s.pdf", cleanTitle, authorDir)
 			pdfPath := filepath.Join(outRoot, pdfName)
+			pdfStart, pdfEnd := readEnd, volEnd
+			if wantEpub {
+				pdfStart = readEnd + (volEnd-readEnd)/2
+			}
+			emit("pdf", fmt.Sprintf("Montando %s (PDF)…", volTag), 0, totalPages, pdfStart)
 			pdfChapters := make([]pdf.Chapter, 0, len(chapters))
 			for _, ch := range chapters {
 				pages := make([]pdf.Page, 0, len(ch.Pages))
@@ -402,6 +475,13 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 				Subjects:    subjects,
 				Language:    language,
 				Chapters:    pdfChapters,
+				OnProgress: func(cur, tot int) {
+					if tot <= 0 {
+						return
+					}
+					pct := pdfStart + (cur*(pdfEnd-pdfStart))/tot
+					emit("pdf", fmt.Sprintf("Montando %s (PDF) — pág. %d/%d", volTag, cur, tot), cur, tot, pct)
+				},
 			}
 			if err := pdf.WriteFile(pdfPath, pdfCfg); err != nil {
 				return res, err
@@ -419,8 +499,10 @@ func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest
 	}
 
 	if a.sync != nil {
+		emit("sync", "Atualizando biblioteca…", 0, 1, 98)
 		_, _ = a.sync.Sync()
 	}
+	emit("done", "Montagem concluída!", 1, 1, 100)
 	return res, nil
 }
 

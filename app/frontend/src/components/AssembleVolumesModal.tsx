@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import {
   api,
+  type BuildProgress,
   type Chapter,
   type LibraryIndexEntry,
   type SearchLang,
@@ -73,6 +74,7 @@ export function AssembleVolumesModal({
   const [selectedVols, setSelectedVols] = useState<Set<string>>(() => new Set())
 
   const [building, setBuilding] = useState(false)
+  const [buildProgress, setBuildProgress] = useState<BuildProgress | null>(null)
   const [downloadingMissing, setDownloadingMissing] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [buildMsg, setBuildMsg] = useState<string | null>(null)
@@ -231,24 +233,36 @@ export function AssembleVolumesModal({
   async function handleBuild() {
     if (!plan || selectedVols.size === 0) return
     setBuilding(true)
+    setBuildProgress({
+      phase: 'reading',
+      label: t.library.assembleBuilding,
+      current: 0,
+      total: selectedVols.size,
+      percent: 0,
+    })
     setError(null)
     setBuildMsg(null)
     try {
       const chosen = plan.volumes.filter(
         (v) => selectedVols.has(v.number) && v.localChapters.length > 0,
       )
-      const res = await api.buildAssembleVolumes({
-        author: item.author,
-        workName: item.workName,
-        volumes: chosen.map((v) => ({
-          number: v.number,
-          label: v.label,
-          chapters: v.localChapters,
-        })),
-        direction: 'ltr',
-        format: exportFormat,
-        metadata: plan.manga,
-      })
+      const res = await api.buildAssembleVolumesStream(
+        {
+          author: item.author,
+          workName: item.workName,
+          volumes: chosen.map((v) => ({
+            number: v.number,
+            label: v.label,
+            chapters: v.localChapters,
+          })),
+          direction: 'ltr',
+          format: exportFormat,
+          metadata: plan.manga,
+        },
+        (p) => {
+          setBuildProgress(p)
+        },
+      )
       setBuildMsg(
         fmt(t.library.assembleSuccess, {
           count: res.count,
@@ -263,6 +277,7 @@ export function AssembleVolumesModal({
       setError(errMsg(e))
     } finally {
       setBuilding(false)
+      setBuildProgress(null)
     }
   }
 
@@ -385,6 +400,35 @@ export function AssembleVolumesModal({
           {error && (
             <div className="rounded-md border border-hanko/35 bg-hanko-soft px-3.5 py-2.5 text-xs text-hanko">
               {error}
+            </div>
+          )}
+          {building && buildProgress && (
+            <div className="space-y-2 rounded-md border border-amber-700/40 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-900 dark:text-amber-200">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-2 font-medium">
+                  <Loader2 size={14} className="shrink-0 animate-spin" />
+                  <span className="truncate">
+                    {buildProgress.label || t.library.assembleBuilding}
+                  </span>
+                </span>
+                <span className="shrink-0 font-mono font-semibold tabular-nums">
+                  {Math.max(0, Math.min(100, Math.round(buildProgress.percent)))}%
+                </span>
+              </div>
+              <div
+                className="h-2 w-full overflow-hidden rounded-full bg-amber-950/15 dark:bg-black/30"
+                role="progressbar"
+                aria-valuenow={Math.max(0, Math.min(100, Math.round(buildProgress.percent)))}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 transition-all duration-200"
+                  style={{
+                    width: `${Math.max(2, Math.min(100, buildProgress.percent))}%`,
+                  }}
+                />
+              </div>
             </div>
           )}
           {buildMsg && (
@@ -614,7 +658,7 @@ export function AssembleVolumesModal({
                 <Layers size={13} />
               )}
               {building
-                ? t.library.assembleBuilding
+                ? `${t.library.assembleBuilding} ${Math.max(0, Math.min(100, Math.round(buildProgress?.percent ?? 0)))}%`
                 : fmt(t.library.assembleSubmit, { count: selectedVols.size })}
             </Button>
           </div>

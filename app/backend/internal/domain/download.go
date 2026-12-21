@@ -42,6 +42,12 @@ type Job struct {
 	ExportFormat  ExportFormat  `json:"exportFormat,omitempty"`
 	EpubFiles     []string      `json:"epubFiles,omitempty"`
 	Metadata      *Manga        `json:"metadata,omitempty"`
+	// Transient progress while assembling EPUB/PDF after chapters finish downloading.
+	BuildPhase   string `json:"buildPhase,omitempty"`
+	BuildLabel   string `json:"buildLabel,omitempty"`
+	BuildCurrent int    `json:"buildCurrent,omitempty"`
+	BuildTotal   int    `json:"buildTotal,omitempty"`
+	BuildPercent int    `json:"buildPercent,omitempty"`
 }
 
 // Pending reports whether the job still has chapters left to download
@@ -63,9 +69,10 @@ const (
 	EventProgress     EventType = "progress"
 	EventChapterStart EventType = "chapter_start"
 	EventChapterDone  EventType = "chapter_done"
-	EventJobDone      EventType = "job_done"
-	EventEpubDone     EventType = "epub_done"
-	EventError        EventType = "error"
+	EventJobDone       EventType = "job_done"
+	EventBuildProgress EventType = "build_progress"
+	EventEpubDone      EventType = "epub_done"
+	EventError         EventType = "error"
 )
 
 // Event is a single SSE progress message.
@@ -76,5 +83,7 @@ type Event struct {
 	Page          int       `json:"page,omitempty"`
 	TotalPages    int       `json:"totalPages,omitempty"`
 	Status        JobStatus `json:"status,omitempty"`
+	Phase         string    `json:"phase,omitempty"`
+	Percent       int       `json:"percent,omitempty"`
 	Message       string    `json:"message,omitempty"`
 }

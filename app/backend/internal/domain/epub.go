@@ -74,13 +74,23 @@ func (s EpubSettings) Valid() bool {
 	return true
 }
 
+// ExportProgress reports live progress while assembling EPUB/PDF volumes.
+type ExportProgress struct {
+	Phase   string `json:"phase"` // "reading" | "epub" | "pdf" | "sync"
+	Label   string `json:"label"`
+	Current int    `json:"current"`
+	Total   int    `json:"total"`
+	Percent int    `json:"percent"` // 0..100
+}
+
 // EpubExportOptions configures an on-demand EPUB/PDF export.
 type EpubExportOptions struct {
-	Mode      EpubMode      `json:"mode"`             // "volume" | "chapter"
-	Direction EpubDirection `json:"direction"`        // "rtl" | "ltr"
-	Format    ExportFormat  `json:"format,omitempty"` // "epub" | "pdf" | "both"
-	Volume    string        `json:"volume"`           // optional volume folder/name filter
-	Chapter   string        `json:"chapter"`          // optional chapter folder/number filter
+	Mode       EpubMode             `json:"mode"`             // "volume" | "chapter"
+	Direction  EpubDirection        `json:"direction"`        // "rtl" | "ltr"
+	Format     ExportFormat         `json:"format,omitempty"` // "epub" | "pdf" | "both"
+	Volume     string               `json:"volume"`           // optional volume folder/name filter
+	Chapter    string               `json:"chapter"`          // optional chapter folder/number filter
+	OnProgress func(ExportProgress) `json:"-"`                // optional live progress callback
 }
 
 // EpubResult reports the generated EPUB/PDF files on disk.

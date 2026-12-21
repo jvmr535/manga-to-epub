@@ -692,18 +692,92 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 			vols = append(vols, t.Volume)
 		}
 	}
+	totalUnits := len(vols)
+	if hasLoose || len(vols) == 0 {
+		totalUnits++
+	}
+	if totalUnits == 0 {
+		totalUnits = 1
+	}
+
+	lastPct := -1
+	lastPhase := ""
+	lastLabel := ""
+	publishBuild := func(phase, label string, current, total, overallPct int) {
+		if overallPct < 0 {
+			overallPct = 0
+		}
+		if overallPct > 100 {
+			overallPct = 100
+		}
+		if overallPct == lastPct && phase == lastPhase && label == lastLabel {
+			return
+		}
+		lastPct = overallPct
+		lastPhase = phase
+		lastLabel = label
+		d.mu.Lock()
+		if job := d.jobs[jobID]; job != nil {
+			job.BuildPhase = phase
+			job.BuildLabel = label
+			job.BuildCurrent = current
+			job.BuildTotal = total
+			job.BuildPercent = overallPct
+		}
+		d.mu.Unlock()
+		d.bus.Publish(domain.Event{
+			Type:       domain.EventBuildProgress,
+			JobID:      jobID,
+			Status:     domain.StatusRunning,
+			Phase:      phase,
+			Percent:    overallPct,
+			Page:       current,
+			TotalPages: total,
+			Message:    label,
+		})
+	}
+	clearBuild := func() {
+		d.mu.Lock()
+		if job := d.jobs[jobID]; job != nil {
+			job.BuildPhase = ""
+			job.BuildLabel = ""
+			job.BuildCurrent = 0
+			job.BuildTotal = 0
+			job.BuildPercent = 0
+		}
+		d.mu.Unlock()
+	}
+	defer clearBuild()
+
+	unitIdx := 0
+	makeUnitProgress := func(prefix string) func(domain.ExportProgress) {
+		startPct := (unitIdx * 100) / totalUnits
+		endPct := ((unitIdx + 1) * 100) / totalUnits
+		return func(p domain.ExportProgress) {
+			overall := startPct + (p.Percent*(endPct-startPct))/100
+			label := p.Label
+			if prefix != "" && !strings.Contains(label, prefix) {
+				label = prefix + " · " + label
+			}
+			publishBuild(p.Phase, label, p.Current, p.Total, overall)
+		}
+	}
+
 	var allFiles []string
 	var lastErr error
 	if len(vols) > 0 {
 		// Map volume name -> folder name matches storage layout: <title> <vol>
 		for _, v := range vols {
 			volFolder := d.epubGen.cleanName(j.Title + " " + v)
+			publishBuild("reading", fmt.Sprintf("Preparando montagem de %s…", v), unitIdx, totalUnits, (unitIdx*100)/totalUnits)
 			res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
-				Mode:      mode,
-				Direction: dir,
-				Format:    format,
-				Volume:    volFolder,
+				Mode:       mode,
+				Direction:  dir,
+				Format:     format,
+				Volume:     volFolder,
+				OnProgress: makeUnitProgress(v),
 			}, j.Metadata)
+			unitIdx++
 			if err != nil {
 				lastErr = err
 				continue
@@ -714,11 +788,14 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 		}
 	}
 	if hasLoose || len(vols) == 0 {
+		publishBuild("reading", "Preparando montagem…", unitIdx, totalUnits, (unitIdx*100)/totalUnits)
 		res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
-			Mode:      mode,
-			Direction: dir,
-			Format:    format,
+			Mode:       mode,
+			Direction:  dir,
+			Format:     format,
+			OnProgress: makeUnitProgress(""),
 		}, j.Metadata)
+		unitIdx++
 		if err != nil {
 			lastErr = err
 		} else {

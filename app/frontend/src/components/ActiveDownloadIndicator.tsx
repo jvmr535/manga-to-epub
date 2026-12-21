@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { AlertTriangle, BookOpen, CheckCircle2, Loader2, X } from 'lucide-react'
-import { api, type JobSummary } from '~/api/client'
+import { AlertTriangle, BookOpen, CheckCircle2, Layers, Loader2, X } from 'lucide-react'
+import { api, type BuildProgress, type JobSummary } from '~/api/client'
 import { useDownloadEvents } from '~/api/events'
 
 interface LiveActivity {
@@ -13,6 +13,9 @@ interface LiveActivity {
   completedChapters: number
   totalChapters: number
   status: 'running' | 'queued'
+  buildPhase?: string
+  buildPercent?: number
+  buildLabel?: string
 }
 
 interface EpubToast {
@@ -58,6 +61,9 @@ export function HeaderDownloadBadge() {
           completedChapters: running.completedChapters,
           totalChapters: running.totalChapters,
           status: running.status === 'running' ? 'running' : 'queued',
+          buildPhase: running.buildPhase,
+          buildPercent: running.buildPercent,
+          buildLabel: running.buildLabel,
         }))
       })
       .catch(() => {})
@@ -93,6 +99,20 @@ export function HeaderDownloadBadge() {
         totalChapters: prev?.jobId === e.jobId ? prev.totalChapters : 0,
         status: 'running',
       }))
+    } else if (e.type === 'build_progress') {
+      setActivity((prev) => ({
+        jobId: e.jobId,
+        title: prev?.jobId === e.jobId ? prev.title : 'Montando volume…',
+        chapterNumber: '',
+        page: e.page ?? 0,
+        totalPages: e.totalPages ?? 0,
+        completedChapters: prev?.jobId === e.jobId ? prev.completedChapters : 0,
+        totalChapters: prev?.jobId === e.jobId ? prev.totalChapters : 0,
+        status: 'running',
+        buildPhase: e.phase || 'epub',
+        buildPercent: e.percent ?? 0,
+        buildLabel: e.message ?? 'Montando volume…',
+      }))
     } else if (e.type === 'chapter_done' || e.type === 'job_done' || e.type === 'error') {
       syncJobs()
     }
@@ -114,19 +134,30 @@ export function HeaderDownloadBadge() {
     )
   }
 
-  const label = activity.chapterNumber
-    ? activity.totalPages > 0
-      ? `Cap ${activity.chapterNumber} · ${activity.page}/${activity.totalPages}`
-      : `Cap ${activity.chapterNumber}`
-    : `${activity.completedChapters}/${activity.totalChapters}`
+  const isBuilding = Boolean(activity.buildPhase)
+  const label = isBuilding
+    ? `Montando ${Math.round(activity.buildPercent ?? 0)}%`
+    : activity.chapterNumber
+      ? activity.totalPages > 0
+        ? `Cap ${activity.chapterNumber} · ${activity.page}/${activity.totalPages}`
+        : `Cap ${activity.chapterNumber}`
+      : `${activity.completedChapters}/${activity.totalChapters}`
 
   return (
     <Link
       to="/downloads"
-      className="hidden items-center gap-1.5 rounded-lg border border-sky-700/60 bg-sky-950/60 px-2.5 py-1.5 font-mono text-[11px] font-medium text-sky-300 transition hover:bg-sky-900/50 sm:flex"
-      title={`${activity.title} — ${label}`}
+      className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-medium transition sm:flex ${
+        isBuilding
+          ? 'border-amber-700/60 bg-amber-950/60 text-amber-300 hover:bg-amber-900/50'
+          : 'border-sky-700/60 bg-sky-950/60 text-sky-300 hover:bg-sky-900/50'
+      }`}
+      title={`${activity.title} — ${activity.buildLabel || label}`}
     >
-      <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden="true" />
+      {isBuilding ? (
+        <Layers size={12} className="shrink-0 animate-pulse" aria-hidden="true" />
+      ) : (
+        <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden="true" />
+      )}
       <span className="max-w-[140px] truncate">{label}</span>
     </Link>
   )
@@ -140,6 +171,7 @@ export function ActiveDownloadBanner({
   jobs,
   progressMap,
   currentChapters,
+  buildMap,
   epubToast,
   onDismissToast,
   errors,
@@ -149,6 +181,7 @@ export function ActiveDownloadBanner({
   jobs: JobSummary[]
   progressMap: Record<string, Record<string, { page: number; totalPages: number }>>
   currentChapters: Record<string, string>
+  buildMap?: Record<string, BuildProgress>
   epubToast: EpubToast | null
   onDismissToast: () => void
   errors: LiveError[]
@@ -169,25 +202,100 @@ export function ActiveDownloadBanner({
   return (
     <div className="space-y-2">
       {current && (
-        <div className="rounded-xl border border-sky-800/50 bg-sky-950/30 p-3.5 shadow-[0_0_20px_rgba(14,165,233,0.08)]">
-          {(() => {
-            const chNum = currentChapters[current.jobId] ?? ''
-            const chProg = chNum
-              ? progressMap[current.jobId]?.[chNum]
-              : undefined
-            const page = chProg?.page ?? 0
-            const totalPages = chProg?.totalPages ?? 0
-            const chapFrac = totalPages > 0 ? page / totalPages : 0
-            const overallPct =
-              current.totalChapters > 0
-                ? Math.min(
-                    100,
-                    ((current.completedChapters + chapFrac) /
-                      current.totalChapters) *
-                      100,
-                  )
-                : 0
+        (() => {
+          const liveBuild: BuildProgress | null =
+            buildMap?.[current.jobId] ??
+            (current.buildPhase
+              ? {
+                  phase: current.buildPhase,
+                  label: current.buildLabel ?? 'Montando volume…',
+                  current: current.buildCurrent ?? 0,
+                  total: current.buildTotal ?? 0,
+                  percent: current.buildPercent ?? 0,
+                }
+              : null)
+          if (liveBuild) {
+            const buildPct = Math.max(0, Math.min(100, Math.round(liveBuild.percent)))
             return (
+              <div className="rounded-xl border border-amber-700/60 bg-amber-950/30 p-3.5 shadow-[0_0_20px_rgba(245,158,11,0.1)]">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Layers
+                        size={15}
+                        className="shrink-0 animate-pulse text-amber-400"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        {current.slug ? (
+                          <Link
+                            to="/obra/$source/$slug"
+                            params={{ source: current.source, slug: current.slug }}
+                            className="block truncate text-sm font-semibold text-neutral-100 underline-offset-2 hover:text-[#e0483e] hover:underline"
+                            title="Abrir página do mangá"
+                          >
+                            {current.title}
+                          </Link>
+                        ) : (
+                          <p className="truncate text-sm font-semibold text-neutral-100">
+                            {current.title}
+                          </p>
+                        )}
+                        <p className="font-mono text-[11px] text-amber-300">
+                          {liveBuild.label || 'Montando arquivo do volume…'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2 font-mono text-xs text-neutral-300">
+                      <span className="rounded-md bg-emerald-900/40 px-2 py-0.5 text-emerald-300">
+                        Download 100%
+                      </span>
+                      <span className="rounded-md bg-amber-900/50 px-2 py-0.5 text-amber-200">
+                        Montando
+                      </span>
+                      <span className="font-semibold text-amber-300">
+                        {buildPct}%
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full bg-neutral-800"
+                    role="progressbar"
+                    aria-valuenow={buildPct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={`Montagem do volume: ${buildPct}%`}
+                  >
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 transition-all duration-300"
+                      style={{ width: `${Math.max(2, buildPct)}%` }}
+                    />
+                  </div>
+                  <p className="font-mono text-[10px] text-amber-200/70">
+                    Todos os capítulos já foram baixados. O app está empacotando as páginas no arquivo final — aguarde, não travou.
+                  </p>
+                </div>
+              </div>
+            )
+          }
+          const chNum = currentChapters[current.jobId] ?? ''
+          const chProg = chNum
+            ? progressMap[current.jobId]?.[chNum]
+            : undefined
+          const page = chProg?.page ?? 0
+          const totalPages = chProg?.totalPages ?? 0
+          const chapFrac = totalPages > 0 ? page / totalPages : 0
+          const overallPct =
+            current.totalChapters > 0
+              ? Math.min(
+                  100,
+                  ((current.completedChapters + chapFrac) /
+                    current.totalChapters) *
+                    100,
+                )
+              : 0
+          return (
+            <div className="rounded-xl border border-sky-800/50 bg-sky-950/30 p-3.5 shadow-[0_0_20px_rgba(14,165,233,0.08)]">
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
@@ -249,9 +357,9 @@ export function ActiveDownloadBanner({
                   />
                 </div>
               </div>
-            )
-          })()}
-        </div>
+            </div>
+          )
+        })()
       )}
 
       {epubToast && (
