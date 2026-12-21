@@ -1,7 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useMemo, useState } from 'react'
 import {
-  ArrowLeft,
   ArrowRight,
   BookOpen,
   Layers,
@@ -13,7 +12,9 @@ import {
   type MountSummary,
 } from '~/api/client'
 import { ConfirmDialog } from '~/components/ConfirmDialog'
+import { Button, PageHeader } from '~/components/ui'
 import { useAsync } from '~/hooks/useAsync'
+import { useI18n } from '~/i18n'
 import { thumbSrc } from '~/utils/img'
 
 /** Primeira capa real no disco da coleção (1ª página do 1º capítulo disponível),
@@ -46,6 +47,7 @@ function formatDate(iso: string): string {
 }
 
 function MontagensPage() {
+  const { t, fmt } = useI18n()
   const [tick, setTick] = useState(0)
   const { data, error } = useAsync(() => api.listMounts(), [tick])
   // Downloads existentes: usados para achar a capa real no disco de cada mangá.
@@ -73,23 +75,21 @@ function MontagensPage() {
 
   function remove(m: MountSummary) {
     setConfirmState({
-      title: 'Remover montagem?',
+      title: t.mounts.removeTitle,
       message: (
         <>
-          Remove a montagem salva de{' '}
-          <span className="font-semibold text-neutral-200">{m.title}</span>. Os
-          capítulos já baixados no disco{' '}
-          <span className="font-semibold text-neutral-200">NÃO</span> são
-          apagados.
+          {t.mounts.removeMessagePrefix}{' '}
+          <span className="font-semibold text-ink">{m.title}</span>.{' '}
+          {t.mounts.removeMessageSuffix}
         </>
       ),
-      confirmLabel: 'Remover',
+      confirmLabel: t.mounts.remove,
       onConfirm: async () => {
         setConfirmState(null)
         try {
           await api.removeMount(m.source, m.slug)
         } catch {
-          // a lista é atualizada a seguir de qualquer forma
+          // list is refreshed below regardless
         }
         setTick((t) => t + 1)
       },
@@ -98,22 +98,15 @@ function MontagensPage() {
 
   function clearAll() {
     setConfirmState({
-      title: 'Limpar todas as montagens?',
-      message: (
-        <>
-          Remove todas as montagens salvas da lista. Os capítulos já baixados no
-          disco{' '}
-          <span className="font-semibold text-neutral-200">NÃO</span> são
-          apagados.
-        </>
-      ),
-      confirmLabel: 'Limpar tudo',
+      title: t.mounts.clearAllTitle,
+      message: <>{t.mounts.clearAllMessage}</>,
+      confirmLabel: t.mounts.clearAll,
       onConfirm: async () => {
         setConfirmState(null)
         try {
           await api.clearMounts()
         } catch {
-          // idem
+          // list is refreshed below regardless
         }
         setTick((t) => t + 1)
       },
@@ -122,72 +115,55 @@ function MontagensPage() {
 
   return (
     <div className="space-y-6">
-      {/* Navegação de volta */}
-      <Link
-        to="/"
-        className="flex w-fit items-center gap-1.5 text-sm text-neutral-500 transition-colors hover:text-neutral-200"
-      >
-        <ArrowLeft size={15} aria-hidden="true" />
-        Voltar
-      </Link>
-
-      {/* Cabeçalho */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Layers size={20} className="text-violet-400/80" aria-hidden="true" />
-          <div>
-            <h1 className="text-xl font-semibold text-neutral-100">
-              Montagens salvas
-            </h1>
-            <p className="text-xs text-neutral-500">
-              {list.length}{' '}
-              {list.length === 1 ? 'montagem salva' : 'montagens salvas'} · voltam
-              ao reabrir o app
-            </p>
-          </div>
-        </div>
-        {list.length > 0 && (
-          <button
-            type="button"
-            onClick={clearAll}
-            className="flex items-center gap-1.5 rounded-lg border border-neutral-800 px-3 py-1.5 text-xs text-neutral-400 transition-colors hover:border-red-900/50 hover:bg-red-950/30 hover:text-red-400"
-          >
-            <Trash2 size={13} aria-hidden="true" />
-            Limpar tudo
-          </button>
+      <PageHeader
+        backTo="/"
+        eyebrow={t.mounts.eyebrow}
+        title={t.mounts.title}
+        subtitle={fmt(
+          list.length === 1
+            ? t.mounts.subtitleSingular
+            : t.mounts.subtitlePlural,
+          { count: list.length },
         )}
-      </div>
+        action={
+          list.length > 0 ? (
+            <Button variant="danger" size="sm" onClick={clearAll}>
+              <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
+              {t.mounts.clearAll}
+            </Button>
+          ) : undefined
+        }
+      />
 
       {error && (
-        <div className="rounded-xl bg-red-950/60 px-4 py-3 text-sm text-red-400">
+        <div className="rounded-md border border-hanko/30 bg-hanko-soft px-4 py-3 text-sm text-hanko">
           {error}
         </div>
       )}
 
-      {/* Lista */}
+      {/* List */}
       {list.length === 0 && !error ? (
-        <div className="rounded-xl border border-dashed border-neutral-800 py-16 text-center">
+        <div className="rounded-lg border border-dashed border-line-strong bg-surface/60 py-16 text-center">
           <Layers
-            size={28}
-            className="mx-auto mb-3 text-neutral-700"
+            size={26}
+            strokeWidth={1.4}
+            className="mx-auto mb-3 text-ink-muted"
             aria-hidden="true"
           />
-          <p className="text-sm text-neutral-500">
-            Nenhuma montagem salva ainda.
-          </p>
-          <p className="mt-1 text-xs text-neutral-600">
-            Ao montar volumes de uma obra, ela é salva aqui automaticamente.
+          <p className="font-serif text-base text-ink">{t.mounts.emptyTitle}</p>
+          <p className="mt-1 text-xs text-ink-muted">
+            {t.mounts.emptyDescription}
           </p>
           <Link
             to="/"
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 px-4 py-2 text-sm text-neutral-300 transition-colors hover:bg-neutral-800"
+            className="mt-5 inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface px-4 py-2 text-xs font-medium text-ink transition-colors hover:bg-sunk"
           >
-            Buscar um mangá
-            <ArrowRight size={14} aria-hidden="true" />
+            {t.mounts.searchManga}
+            <ArrowRight size={14} strokeWidth={1.6} aria-hidden="true" />
           </Link>
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2">
           {list.map((m) => (
             <MountCard
               key={`${m.source}-${m.slug}`}
@@ -218,12 +194,11 @@ function MountCard({
   onRemove,
 }: {
   mount: MountSummary
-  /** Download correspondente (se houver) para exibir a capa real do disco. */
+  /** Matching download job (if any) used to display the local disk cover. */
   jobId?: string
   onRemove: () => void
 }) {
-  // Lê a árvore do download para pegar a capa baixada; enquanto carrega (ou se
-  // não houver download), cai na miniatura online.
+  const { t, fmt } = useI18n()
   const { data: tree } = useAsync(
     () => (jobId ? api.getMangaTree(jobId) : Promise.resolve(null)),
     [jobId],
@@ -231,63 +206,65 @@ function MountCard({
   const cover =
     firstDiskCover(tree, jobId ?? '') ?? thumbSrc(mount.source, mount.thumbUrl)
   return (
-    <div className="flex gap-3 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/50 p-3">
-      {/* Capa */}
+    <div className="flex gap-4 overflow-hidden rounded-md border border-line bg-surface p-3.5 transition-colors hover:border-line-strong">
       {cover ? (
         <img
           src={cover}
           alt={mount.title}
-          className="h-28 w-20 shrink-0 rounded-lg object-cover"
+          className="h-28 w-20 shrink-0 rounded-[3px] border border-line object-cover"
           onError={(e) => (e.currentTarget.style.display = 'none')}
         />
       ) : (
-        <div className="flex h-28 w-20 shrink-0 items-center justify-center rounded-lg bg-neutral-800/60 text-neutral-700">
-          <BookOpen size={22} aria-hidden="true" />
+        <div className="flex h-28 w-20 shrink-0 items-center justify-center rounded-[3px] border border-line bg-sunk text-ink-muted">
+          <BookOpen size={20} strokeWidth={1.4} aria-hidden="true" />
         </div>
       )}
 
-      {/* Conteúdo */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <p className="truncate font-medium text-neutral-100" title={mount.title}>
+        <p className="font-serif truncate text-[15px] font-semibold text-ink" title={mount.title}>
           {mount.title}
         </p>
-        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-neutral-500">
+        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-ink-secondary">
           <span className="flex items-center gap-1">
-            <Layers size={11} aria-hidden="true" />
+            <Layers size={12} strokeWidth={1.5} aria-hidden="true" />
             {mount.volumeCount}{' '}
-            {mount.volumeCount === 1 ? 'volume' : 'volumes'}
+            {mount.volumeCount === 1
+              ? t.mounts.volumeSingular
+              : t.mounts.volumePlural}
           </span>
           <span aria-hidden="true">·</span>
           <span>
             {mount.chapterCount}{' '}
-            {mount.chapterCount === 1 ? 'capítulo' : 'capítulos'}
+            {mount.chapterCount === 1
+              ? t.mounts.chapterSingular
+              : t.mounts.chapterPlural}
           </span>
         </p>
         {mount.updatedAt && (
-          <p className="mt-0.5 font-mono text-[10px] text-neutral-600">
+          <p className="mt-0.5 text-[11px] tabular-nums text-ink-muted">
             {formatDate(mount.updatedAt)}
           </p>
         )}
 
-        {/* Ações */}
-        <div className="mt-auto flex items-center gap-2 pt-2">
+        <div className="mt-auto flex items-center gap-2 pt-3">
           <Link
             to="/obra/$source/$slug"
             params={{ source: mount.source, slug: mount.slug }}
-            className="flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-900 transition-colors hover:bg-white"
+            className="inline-flex items-center gap-1.5 rounded-md bg-hanko px-3 py-1.5 text-xs font-medium text-hanko-ink transition-colors hover:bg-hanko-hover"
           >
-            Continuar montagem
-            <ArrowRight size={13} aria-hidden="true" />
+            {t.mounts.continueMount}
+            <ArrowRight size={13} strokeWidth={1.6} aria-hidden="true" />
           </Link>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={onRemove}
-            className="ml-auto flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-neutral-500 transition-colors hover:bg-red-950/40 hover:text-red-400"
-            aria-label={`Remover montagem de ${mount.title}`}
+            className="ml-auto text-ink-muted hover:text-hanko"
+            aria-label={fmt(t.mounts.removeAriaLabel, { title: mount.title })}
           >
-            <Trash2 size={13} aria-hidden="true" />
-            Remover
-          </button>
+            <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
+            {t.mounts.remove}
+          </Button>
         </div>
       </div>
     </div>

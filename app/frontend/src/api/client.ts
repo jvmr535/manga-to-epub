@@ -108,6 +108,55 @@ export interface LibraryWorkStatus {
   syncedAt?: string
 }
 
+export type VolumeAssemblyStatus = 'complete' | 'partial' | 'missing'
+
+export interface VolumeAssemblyItem {
+  number: string
+  label: string
+  tag: string
+  status: VolumeAssemblyStatus
+  alreadyExists: boolean
+  localChapters: string[]
+  missingChapters: Chapter[]
+  expectedChapters: string[]
+}
+
+export interface VolumeAssemblyPlan {
+  author: string
+  workName: string
+  source: string
+  slug: string
+  lang: SearchLang
+  title: string
+  manga?: MangaInfo
+  localIssues: string[]
+  pdfOnlyIssues: string[]
+  existingVolumes: string[]
+  volumes: VolumeAssemblyItem[]
+  unmappedLocal: string[]
+}
+
+export interface VolumeBuildRequest {
+  author: string
+  workName: string
+  volumes: Array<{
+    number: string
+    label: string
+    chapters: string[]
+  }>
+  direction?: EpubDirection
+  format?: ExportFormat
+  metadata?: MangaInfo
+}
+
+export interface VolumeBuildResult {
+  dir: string
+  count: number
+  files: string[]
+  issuesPreserved: boolean
+  skippedChapters?: string[]
+}
+
 export interface ChaptersResponse {
   manga: MangaInfo
   chapters: Chapter[]
@@ -116,6 +165,7 @@ export interface ChaptersResponse {
 export type JobStatus =
   | 'queued'
   | 'running'
+  | 'paused'
   | 'completed'
   | 'failed'
   | 'canceled'
@@ -481,6 +531,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  pauseJob: (id: string) =>
+    req<void>(`/downloads/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+    }),
   cancelJob: (id: string) =>
     req<void>(`/downloads/${id}`, { method: 'DELETE' }),
   /**
@@ -766,6 +820,24 @@ export const api = {
     if (titleEn) q.set('titleEn', titleEn)
     return req<LibraryWorkStatus>(`/library/status?${q.toString()}`)
   },
+  /** Analisa a pasta Issues local contra os volumes do tracker selecionado. */
+  analyzeAssembleVolumes: (b: {
+    author: string
+    workName: string
+    source: SearchSource
+    slug: string
+    lang: SearchLang
+  }) =>
+    req<VolumeAssemblyPlan>('/library/assemble/analyze', {
+      method: 'POST',
+      body: JSON.stringify(b),
+    }),
+  /** Monta volumes EPUB/PDF em Volumes/ a partir dos capítulos em Issues/ (sem apagar Issues/). */
+  buildAssembleVolumes: (b: VolumeBuildRequest) =>
+    req<VolumeBuildResult>('/library/assemble/build', {
+      method: 'POST',
+      body: JSON.stringify(b),
+    }),
   // ── Editor "Consertar da pasta" (pasta de mangá arbitrária no disco) ──────────
   /** Abre o seletor nativo e devolve a pasta escolhida ("" se cancelado). */
   folderPick: () =>

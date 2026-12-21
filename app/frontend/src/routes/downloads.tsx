@@ -18,6 +18,9 @@ import {
   HardDrive,
   Layers,
   Loader2,
+  Pause,
+  PauseCircle,
+  Play,
   RotateCcw,
   RotateCw,
   Search,
@@ -93,8 +96,14 @@ type FilterMode = 'all' | 'active' | 'done'
 
 // Estado de download de um volume pendente, derivado do job e das tasks reais:
 // idle = ainda não baixado · queued = na fila · downloading = baixando agora ·
-// done = concluído · failed = falhou/cancelado (dá para tentar de novo).
-type VolumeDlStatus = 'idle' | 'queued' | 'downloading' | 'done' | 'failed'
+// paused = pausado · done = concluído · failed = falhou/cancelado (dá para tentar de novo).
+type VolumeDlStatus =
+  | 'idle'
+  | 'queued'
+  | 'downloading'
+  | 'paused'
+  | 'done'
+  | 'failed'
 
 // Número do volume → URL da capa real no disco (1ª página do 1º capítulo). Lê a
 // árvore da pasta central de um job do mangá; como a árvore traz TODOS os volumes
@@ -376,6 +385,8 @@ function DownloadsPage() {
           m[name] = 'downloading'
         } else if (tasks.every((t) => t.status === 'completed')) {
           m[name] = 'done'
+        } else if (tasks.some((t) => t.status === 'paused')) {
+          m[name] = 'paused'
         } else if (tasks.some((t) => t.status === 'failed' || t.status === 'canceled')) {
           m[name] = 'failed'
         } else if (tasks.some((t) => t.status === 'queued')) {
@@ -388,6 +399,8 @@ function DownloadsPage() {
         m[name] = 'queued'
       } else if (job.status === 'completed') {
         m[name] = 'done'
+      } else if (job.status === 'paused') {
+        m[name] = 'paused'
       } else if (job.status === 'failed' || job.status === 'canceled') {
         m[name] = 'failed'
       } else {
@@ -404,6 +417,15 @@ function DownloadsPage() {
     pendingLibStatus,
     exportFormat,
   ])
+
+  async function pause(id: string) {
+    try {
+      await api.pauseJob(id)
+    } catch {
+      // ignora erro de rede; reload abaixo atualiza o estado real
+    }
+    setListTick((t) => t + 1)
+  }
 
   async function cancel(id: string) {
     try {
@@ -459,7 +481,12 @@ function DownloadsPage() {
   const activeCount = list.filter(
     (j) => j.status === 'running' || j.status === 'queued',
   ).length
-  const finishedCount = list.length - activeCount
+  const finishedCount = list.filter(
+    (j) =>
+      j.status === 'completed' ||
+      j.status === 'failed' ||
+      j.status === 'canceled',
+  ).length
 
   // Limpa de uma vez tudo que já finalizou. Os arquivos no disco não são tocados.
   function clearHistory() {
@@ -532,7 +559,11 @@ function DownloadsPage() {
 
   const filteredList = list.filter((job) => {
     if (filter === 'active')
-      return job.status === 'running' || job.status === 'queued'
+      return (
+        job.status === 'running' ||
+        job.status === 'queued' ||
+        job.status === 'paused'
+      )
     if (filter === 'done')
       return (
         job.status === 'completed' ||
@@ -611,6 +642,7 @@ function DownloadsPage() {
                     job={g.jobs[0]}
                     jobProgress={progressMap[g.jobs[0].jobId] ?? {}}
                     listTick={listTick}
+                    onPause={() => void pause(g.jobs[0].jobId)}
                     onCancel={() => void cancel(g.jobs[0].jobId)}
                     onRetry={(opts) => void retry(g.jobs[0].jobId, opts)}
                     onRemove={() => remove(g.jobs[0].jobId)}
@@ -622,6 +654,7 @@ function DownloadsPage() {
                     group={g}
                     progressMap={progressMap}
                     listTick={listTick}
+                    onPause={(id) => void pause(id)}
                     onCancel={(id) => void cancel(id)}
                     onRetry={(id, opts) => void retry(id, opts)}
                     onRemove={remove}
@@ -675,7 +708,13 @@ function DownloadsPage() {
                   editor={pendingEditor}
                   nameFormat={nameFormat}
                   onChangeFormat={changeFormat}
-                  onDownloadVolume={(v) => void startVolumes([v])}
+                  onDownloadVolume={(v) => {
+                    if (volumeStatuses[v.name] === 'paused' && volumeJobs[v.name]) {
+                      void retry(volumeJobs[v.name])
+                      return
+                    }
+                    void startVolumes([v])
+                  }}
                   onDownloadAll={() =>
                     void startVolumes(
                       pending.volumes.filter(
@@ -1179,6 +1218,12 @@ function PendingVolumesPanel({
                         Na fila
                       </span>
                     )}
+                    {s === 'paused' && (
+                      <span className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-1 rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
+                        <Pause size={11} aria-hidden="true" />
+                        Pausado
+                      </span>
+                    )}
                     {s === 'failed' && (
                       <span className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-1 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
                         <AlertTriangle size={11} aria-hidden="true" />
@@ -1239,7 +1284,12 @@ function PendingVolumesPanel({
                       disabled={busy}
                       className="flex items-center justify-center gap-1.5 border-t border-neutral-800 bg-neutral-800/40 px-2.5 py-1.5 text-xs font-medium text-neutral-200 transition-colors hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {s === 'failed' ? (
+                      {s === 'paused' ? (
+                        <>
+                          <Play size={12} aria-hidden="true" />
+                          Retomar
+                        </>
+                      ) : s === 'failed' ? (
                         <>
                           <RotateCw size={12} aria-hidden="true" />
                           Baixar de novo
@@ -1526,6 +1576,14 @@ function StatusIcon({
         aria-label="Em andamento"
       />
     )
+  if (status === 'paused')
+    return (
+      <PauseCircle
+        size={size}
+        className="shrink-0 text-amber-400"
+        aria-label="Pausado"
+      />
+    )
   if (status === 'completed')
     return (
       <CheckCircle2
@@ -1564,6 +1622,7 @@ function StatusIcon({
 const STATUS_LABEL: Record<string, string> = {
   queued: 'Na fila',
   running: 'Baixando',
+  paused: 'Pausado',
   completed: 'Concluído',
   failed: 'Falhou',
   canceled: 'Cancelado',
@@ -1572,6 +1631,7 @@ const STATUS_LABEL: Record<string, string> = {
 const STATUS_COLOR: Record<string, string> = {
   queued: 'text-neutral-500',
   running: 'text-sky-400',
+  paused: 'text-amber-400',
   completed: 'text-emerald-400',
   failed: 'text-red-400',
   canceled: 'text-neutral-600',
@@ -1579,6 +1639,7 @@ const STATUS_COLOR: Record<string, string> = {
 
 function jobBarClass(status: JobStatus): string {
   if (status === 'running') return 'bar-shimmer'
+  if (status === 'paused') return 'bg-amber-500/80'
   if (status === 'completed') return 'bg-emerald-500'
   if (status === 'failed') return 'bg-red-500/80'
   return 'bg-neutral-700'
@@ -1632,6 +1693,7 @@ function MangaCard({
   group,
   progressMap,
   listTick,
+  onPause,
   onCancel,
   onRetry,
   onRemove,
@@ -1640,6 +1702,7 @@ function MangaCard({
   group: MangaGroup
   progressMap: LiveProgress
   listTick: number
+  onPause: (id: string) => void
   onCancel: (id: string) => void
   onRetry: (id: string, opts?: RetryOpts) => void
   onRemove: (id: string) => void
@@ -1805,6 +1868,7 @@ function MangaCard({
                   job={job}
                   jobProgress={progressMap[job.jobId] ?? {}}
                   listTick={listTick}
+                  onPause={() => onPause(job.jobId)}
                   onCancel={() => onCancel(job.jobId)}
                   onRetry={(opts) => onRetry(job.jobId, opts)}
                   onRemove={() => onRemove(job.jobId)}
@@ -1833,6 +1897,7 @@ interface JobCardProps {
   job: JobSummary
   jobProgress: Record<string, ChapterProgress>
   listTick: number
+  onPause: () => void
   onCancel: () => void
   onRetry: (opts?: RetryOpts) => void
   onRemove: () => void
@@ -1885,6 +1950,7 @@ function JobCard({
   job,
   jobProgress,
   listTick,
+  onPause,
   onCancel,
   onRetry,
   onRemove,
@@ -1940,8 +2006,9 @@ function JobCard({
       ? (job.completedChapters / job.totalChapters) * 100
       : 0
   const active = job.status === 'running' || job.status === 'queued'
+  const paused = job.status === 'paused'
   const missing = job.totalChapters - job.completedChapters
-  const canRetry = !active && missing > 0
+  const canRetry = !active && !paused && missing > 0
 
   // Verificação na pasta real: chapterId → {pages, onDisk}. null = ainda não conferido.
   const [diskMap, setDiskMap] = useState<Record<
@@ -2092,17 +2159,39 @@ function JobCard({
           role="none"
         >
           {active ? (
-            <button
-              type="button"
-              onClick={onCancel}
-              aria-label={`Cancelar ${job.title}`}
-              className="flex items-center gap-1 rounded border border-red-900/60 px-2 py-1 font-mono text-[11px] text-red-400 transition-colors hover:bg-red-950/40"
-            >
-              <X size={11} aria-hidden="true" />
-              Cancelar
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onPause}
+                aria-label={`Pausar ${job.title}`}
+                className="flex items-center gap-1 rounded border border-amber-800/60 px-2 py-1 font-mono text-[11px] text-amber-300 transition-colors hover:bg-amber-950/40"
+              >
+                <Pause size={11} aria-hidden="true" />
+                Pausar
+              </button>
+              <button
+                type="button"
+                onClick={onCancel}
+                aria-label={`Cancelar ${job.title}`}
+                className="flex items-center gap-1 rounded border border-red-900/60 px-2 py-1 font-mono text-[11px] text-red-400 transition-colors hover:bg-red-950/40"
+              >
+                <X size={11} aria-hidden="true" />
+                Cancelar
+              </button>
+            </>
           ) : (
             <>
+              {paused && (
+                <button
+                  type="button"
+                  onClick={() => onRetry()}
+                  aria-label={`Retomar ${job.title}`}
+                  className="flex items-center gap-1 rounded border border-sky-800/60 px-2 py-1 font-mono text-[11px] text-sky-300 transition-colors hover:bg-sky-950/40"
+                >
+                  <Play size={11} aria-hidden="true" />
+                  Retomar
+                </button>
+              )}
               {canRetry && (
                 <button
                   type="button"

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app/frontend/public/favicon.svg" width="96" alt="Mangá to EPUB" />
+  <img src="app/frontend/public/favicon.svg" width="96" alt="Hanko Press" />
 </p>
 
-<h1 align="center">Mangá to EPUB</h1>
+<h1 align="center">Hanko Press</h1>
 
 <p align="center">
   Busque mangás, baixe volumes ou capítulos e gere arquivos <strong>EPUB 3</strong> com metadados completos e organização estilo <strong>Calibre</strong>, prontos para qualquer leitor digital.
@@ -19,7 +19,7 @@
 
 ### Como funciona
 
-O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend em **React / TanStack Start**) com arquitetura multi-fonte baseada em adapters HTTP simples — suportando atualmente **MangaDex** (`https://api.mangadex.org`) e **ComickZ** (`https://comickz.co.uk`), sem Cloudflare e sem navegador headless.
+O **Hanko Press** é uma aplicação web local (backend em **Go** + frontend em **React / TanStack Start**) com arquitetura multi-fonte baseada em adapters HTTP simples — suportando atualmente **MangaDex** (`https://api.mangadex.org`) e **ComickZ** (`https://comickz.co.uk`), sem Cloudflare e sem navegador headless.
 
 1. **Busca multi-fonte com capas e idioma (`PT-BR` / `EN`):**
    - Alterne entre **MangaDex** e **ComickZ** e entre **PT-BR** e **EN** direto na barra de busca.

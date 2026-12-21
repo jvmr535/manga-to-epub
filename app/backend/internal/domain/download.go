@@ -8,6 +8,7 @@ type JobStatus string
 const (
 	StatusQueued    JobStatus = "queued"
 	StatusRunning   JobStatus = "running"
+	StatusPaused    JobStatus = "paused"
 	StatusCompleted JobStatus = "completed"
 	StatusFailed    JobStatus = "failed"
 	StatusCanceled  JobStatus = "canceled"

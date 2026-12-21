@@ -2,7 +2,6 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  ArrowLeft,
   BookOpen,
   ChevronDown,
   ChevronRight,
@@ -10,14 +9,16 @@ import {
   FileText,
   FolderSearch,
   Layers,
-  Library,
   Loader2,
   RefreshCw,
   Search,
   X,
 } from 'lucide-react'
 import { api, type ExportFormat, type LibraryIndexEntry } from '~/api/client'
+import { AssembleVolumesModal } from '~/components/AssembleVolumesModal'
 import { FormatBadges } from '~/components/ExportFormatSelector'
+import { Button, PageHeader } from '~/components/ui'
+import { useI18n } from '~/i18n'
 
 export const Route = createFileRoute('/pasta')({
   component: BibliotecaPage,
@@ -45,6 +46,7 @@ function formatsForItem(
 }
 
 function BibliotecaPage() {
+  const { t, fmt, locale } = useI18n()
   const [path, setPath] = useState('')
   const [available, setAvailable] = useState(true)
   const [items, setItems] = useState<LibraryIndexEntry[]>([])
@@ -55,6 +57,7 @@ function BibliotecaPage() {
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  const [assembleItem, setAssembleItem] = useState<LibraryIndexEntry | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -93,7 +96,12 @@ function BibliotecaPage() {
       }
       const fmtSuffix = parts.length > 0 ? ` (${parts.join(' · ')})` : ''
       setSyncMsg(
-        `Sincronizado: ${summary.works} ${summary.works === 1 ? 'obra' : 'obras'} · ${summary.volumes} vol · ${summary.issues} cap${fmtSuffix}`,
+        `${fmt(t.library.syncedSummary, {
+          works: summary.works,
+          workLabel: summary.works === 1 ? t.search.workSingular : t.search.workPlural,
+          volumes: summary.volumes,
+          issues: summary.issues,
+        })}${fmtSuffix}`,
       )
     } catch (e) {
       setError(errMsg(e))
@@ -129,121 +137,112 @@ function BibliotecaPage() {
   }, [items, query])
 
   const lastSynced = items[0]?.syncedAt
-    ? new Date(items[0].syncedAt).toLocaleString('pt-BR')
+    ? new Date(items[0].syncedAt).toLocaleString(locale === 'pt-br' ? 'pt-BR' : 'en-US')
     : null
+
+  const subtitle =
+    fmt(
+      items.length === 1
+        ? t.library.subtitleSingular
+        : t.library.subtitlePlural,
+      { count: items.length },
+    ) + (lastSynced ? ` · ${fmt(t.library.lastSynced, { date: lastSynced })}` : '')
 
   return (
     <div className="space-y-6">
-      {/* Voltar */}
-      <Link
-        to="/"
-        className="flex w-fit items-center gap-1.5 text-sm text-[#8f877f] transition-colors hover:text-[#f6f0e4]"
-      >
-        <ArrowLeft size={15} aria-hidden="true" />
-        Voltar
-      </Link>
+      <PageHeader
+        backTo="/"
+        eyebrow={t.library.eyebrow}
+        title={t.library.title}
+        subtitle={subtitle}
+        action={
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => void handleSync()}
+            disabled={syncing || !available}
+          >
+            <RefreshCw
+              size={14}
+              strokeWidth={1.6}
+              className={syncing ? 'animate-spin' : ''}
+              aria-hidden="true"
+            />
+            {syncing ? t.library.syncing : t.library.syncButton}
+          </Button>
+        }
+      />
 
-      {/* Cabeçalho */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-lg border-2 border-[#f6f0e4]/20 bg-[#e0483e]/15 text-[#e0483e]">
-            <Library size={20} aria-hidden="true" />
-          </span>
-          <div>
-            <h1 className="text-2xl font-black tracking-tight text-[#f6f0e4]">
-              Biblioteca
-            </h1>
-            <p className="text-xs text-[#91887f]">
-              {items.length} {items.length === 1 ? 'obra sincronizada' : 'obras sincronizadas'}
-              {lastSynced ? ` · última sinc.: ${lastSynced}` : ''}
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void handleSync()}
-          disabled={syncing || !available}
-          className="flex items-center gap-2 rounded-lg bg-[#e0483e] px-4 py-2 text-xs font-bold text-[#fff9f0] shadow-[3px_3px_0px_rgba(246,240,228,0.18)] transition hover:-translate-y-0.5 hover:bg-[#cf3e35] disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <RefreshCw
-            size={14}
-            className={syncing ? 'animate-spin' : ''}
-            aria-hidden="true"
-          />
-          {syncing ? 'Sincronizando…' : 'Sincronizar biblioteca'}
-        </button>
-      </div>
-
-      {/* Barra da pasta central */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-[#15131a] p-3">
+      {/* Downloads folder bar */}
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface p-2.5">
         <p
-          className="min-w-0 flex-1 truncate rounded-lg border border-white/10 bg-[#0b0a0d] px-3 py-2 font-mono text-xs text-[#c9c0b5]"
+          className="min-w-0 flex-1 truncate rounded-[4px] border border-line bg-sunk px-3 py-2 font-mono text-xs text-ink-secondary"
           title={path}
         >
-          {path || '(nenhuma pasta escolhida)'}
+          {path || t.library.noFolder}
         </p>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={() => void handlePick()}
           disabled={picking}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#f6f0e4] transition hover:bg-white/[0.09] disabled:opacity-50"
         >
           {picking ? (
             <Loader2 size={13} className="animate-spin" aria-hidden="true" />
           ) : (
-            <FolderSearch size={13} aria-hidden="true" />
+            <FolderSearch size={13} strokeWidth={1.6} aria-hidden="true" />
           )}
-          {picking ? 'Abrindo…' : 'Trocar pasta…'}
-        </button>
+          {picking ? t.library.openingFolder : t.library.changeFolder}
+        </Button>
       </div>
 
-      {/* Feedback de sync / erro */}
+      {/* Sync feedback / error */}
       {syncMsg && (
-        <div className="rounded-xl border border-emerald-700/40 bg-emerald-950/30 px-4 py-2.5 text-xs font-medium text-emerald-300">
+        <div className="rounded-md border border-emerald-700/25 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
           {syncMsg}
         </div>
       )}
       {error && (
-        <div className="rounded-xl border border-[#e0483e]/50 bg-[#e0483e]/10 px-4 py-3 text-xs text-[#ffb0aa]">
+        <div className="rounded-md border border-hanko/35 bg-hanko-soft px-4 py-3 text-xs text-hanko">
           {error}
         </div>
       )}
 
-      {/* Pasta indisponível */}
+      {/* Folder unavailable */}
       {path && !available && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-700/40 bg-amber-950/30 p-4 text-xs text-amber-200">
-          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-400" />
+        <div className="flex items-start gap-2.5 rounded-md border border-amber-700/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-700 dark:text-amber-400" />
           <div>
-            <p className="font-semibold">Pasta de downloads indisponível</p>
-            <p className="mt-0.5 text-amber-200/75">
-              Verifique se o disco ou pasta ainda existe em <span className="font-mono">{path}</span>.
+            <p className="font-semibold">{t.library.folderUnavailableTitle}</p>
+            <p className="mt-0.5 opacity-80">
+              {t.library.folderUnavailableDesc} <span className="font-mono">{path}</span>.
             </p>
           </div>
         </div>
       )}
 
-      {/* Busca */}
+      {/* Filter */}
       {!loading && items.length > 0 && (
         <div className="relative max-w-sm">
           <Search
             size={14}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#7c746c]"
+            strokeWidth={1.6}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
             aria-hidden="true"
           />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filtrar por obra ou autor…"
-            className="w-full rounded-xl border border-white/10 bg-[#15131a] py-2 pl-9 pr-9 text-sm text-[#f6f0e4] placeholder:text-[#7c746c] focus:border-[#e0483e]/60 focus:outline-none"
+            placeholder={t.library.filterPlaceholder}
+            className="w-full rounded-md border border-line bg-surface py-2 pl-9 pr-9 text-sm text-ink placeholder:text-ink-muted focus:border-hanko focus:outline-none"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
-              aria-label="Limpar busca"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#7c746c] hover:text-white"
+              aria-label={t.library.clearFilterAriaLabel}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-ink-muted hover:text-ink"
             >
               <X size={14} />
             </button>
@@ -251,30 +250,30 @@ function BibliotecaPage() {
         </div>
       )}
 
-      {/* Conteúdo */}
+      {/* Content */}
       {loading ? (
-        <div className="flex items-center gap-2 py-12 text-sm text-[#8f877f]">
+        <div className="flex items-center gap-2 py-12 text-sm text-ink-muted">
           <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-          Carregando biblioteca…
+          {t.library.loading}
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl border-2 border-dashed border-white/12 py-16 text-center">
+        <div className="rounded-lg border border-dashed border-line-strong bg-surface/60 py-16 text-center">
           <BookOpen
-            size={28}
-            className="mx-auto mb-3 text-[#6e665f]"
+            size={26}
+            strokeWidth={1.4}
+            className="mx-auto mb-3 text-ink-muted"
             aria-hidden="true"
           />
-          <p className="text-sm font-semibold text-[#f6f0e4]">
-            Nenhuma obra sincronizada ainda
+          <p className="font-serif text-base text-ink">
+            {t.library.emptyTitle}
           </p>
-          <p className="mx-auto mt-1 max-w-sm text-xs text-[#8f877f]">
-            Clique em <strong>Sincronizar biblioteca</strong> para indexar os
-            volumes e capítulos EPUB e PDF já salvos na sua pasta de downloads.
+          <p className="mx-auto mt-1 max-w-sm text-xs text-ink-muted">
+            {t.library.emptyDescription}
           </p>
         </div>
       ) : filtered.length === 0 ? (
-        <p className="py-12 text-center text-sm text-[#8f877f]">
-          Nenhum resultado para “{query}”.
+        <p className="py-12 text-center text-sm text-ink-muted">
+          {fmt(t.library.noFilterResults, { query })}
         </p>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -288,9 +287,20 @@ function BibliotecaPage() {
                   prev === item.workKey ? null : item.workKey,
                 )
               }
+              onAssemble={() => setAssembleItem(item)}
             />
           ))}
         </div>
+      )}
+
+      {assembleItem && (
+        <AssembleVolumesModal
+          item={assembleItem}
+          onClose={() => setAssembleItem(null)}
+          onBuilt={() => {
+            void api.listLibrary().then(setItems).catch(() => {})
+          }}
+        />
       )}
     </div>
   )
@@ -317,12 +327,15 @@ interface LibraryCardProps {
   item: LibraryIndexEntry
   expanded: boolean
   onToggle: () => void
+  onAssemble: () => void
 }
 
-function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
+function LibraryCard({ item, expanded, onToggle, onAssemble }: LibraryCardProps) {
+  const { t, fmt } = useI18n()
   const missingVols = findMissingInts(item.volumes)
   const hasVolumes = item.volumes.length > 0
   const hasIssues = item.issues.length > 0
+  const hasEpubIssues = (item.epubIssues?.length ?? 0) > 0
   const [tab, setTab] = useState<'volumes' | 'issues'>(
     hasVolumes ? 'volumes' : 'issues',
   )
@@ -357,12 +370,12 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
 
   return (
     <article
-      className={`flex flex-col justify-between gap-4 rounded-xl border-2 bg-[#15131a] p-4 shadow-[4px_4px_0px_rgba(0,0,0,0.4)] transition ${
+      className={`flex flex-col justify-between gap-4 rounded-md border bg-surface p-4 transition-colors ${
         expanded
-          ? 'border-[#e0483e]/75 sm:col-span-2 lg:col-span-3'
+          ? 'border-hanko sm:col-span-2 lg:col-span-3'
           : missingVols.length > 0
-            ? 'border-[#e0483e]/60 hover:border-[#f6f0e4]/50'
-            : 'border-white/12 hover:border-[#f6f0e4]/40'
+            ? 'border-hanko/45 hover:border-hanko'
+            : 'border-line hover:border-line-strong'
       }`}
     >
       {/* Cabeçalho clicável para expandir/recolher */}
@@ -374,40 +387,43 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
       >
         <div className="space-y-1">
           <div className="flex items-start justify-between gap-2">
-            <p className="text-[11px] font-bold tracking-[0.14em] text-[#e0483e] uppercase">
+            <p className="text-[11px] font-medium tracking-[0.14em] text-hanko uppercase">
               {item.author}
             </p>
             <FormatBadges formats={item.formats} size="xs" />
           </div>
-          <h2 className="line-clamp-2 text-base font-black tracking-tight text-[#f6f0e4] group-hover:text-white">
+          <h2 className="font-serif line-clamp-2 text-[17px] font-semibold tracking-tight text-ink group-hover:text-hanko">
             {item.workName}
           </h2>
         </div>
 
         {/* Resumo compacto */}
-        <div className="space-y-2 border-t border-white/[0.08] pt-3 text-xs">
+        <div className="space-y-2 border-t border-line pt-3 text-xs">
           {hasVolumes && (
             <div className="flex items-start justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-[#c9c0b5]">
-                <Layers size={13} className="text-[#e0483e]" aria-hidden="true" />
+              <span className="flex items-center gap-1.5 text-ink-secondary">
+                <Layers size={13} strokeWidth={1.5} className="text-hanko" aria-hidden="true" />
                 {item.volumes.length}{' '}
-                {item.volumes.length === 1 ? 'volume' : 'volumes'}
+                {item.volumes.length === 1
+                  ? t.library.volumeSingular
+                  : t.library.volumePlural}
               </span>
-              <span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-[#f6f0e4]">
+              <span className="rounded-[3px] bg-sunk px-2 py-0.5 text-[11px] tabular-nums text-ink">
                 {formatRange(item.volumes, 'VOL.')}
               </span>
             </div>
           )}
           {missingVols.length > 0 && (
-            <div className="flex items-start gap-1.5 rounded-lg border border-[#e0483e]/40 bg-[#e0483e]/10 px-2.5 py-1.5 text-[11px] text-[#ffb0aa]">
+            <div className="flex items-start gap-1.5 rounded-[4px] border border-hanko/30 bg-hanko-soft px-2.5 py-1.5 text-[11px] text-hanko">
               <AlertTriangle
                 size={12}
-                className="mt-0.5 shrink-0 text-[#e0483e]"
+                strokeWidth={1.6}
+                className="mt-0.5 shrink-0"
                 aria-hidden="true"
               />
               <span className="min-w-0 break-words">
-                Faltando:{' '}
-                <span className="font-mono font-semibold text-white">
+                {t.library.missingPrefix}{' '}
+                <span className="font-semibold tabular-nums">
                   VOL. {missingVols.join(', ')}
                 </span>
               </span>
@@ -415,23 +431,26 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
           )}
           {hasIssues && (
             <div className="flex items-start justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-[#c9c0b5]">
+              <span className="flex items-center gap-1.5 text-ink-secondary">
                 <FileText
                   size={13}
-                  className="text-[#e0483e]"
+                  strokeWidth={1.5}
+                  className="text-hanko"
                   aria-hidden="true"
                 />
                 {item.issues.length}{' '}
-                {item.issues.length === 1 ? 'capítulo' : 'capítulos'}
+                {item.issues.length === 1
+                  ? t.library.chapterSingular
+                  : t.library.chapterPlural}
               </span>
-              <span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-[#f6f0e4]">
+              <span className="rounded-[3px] bg-sunk px-2 py-0.5 text-[11px] tabular-nums text-ink">
                 {formatRange(item.issues, 'CAP.')}
               </span>
             </div>
           )}
           {(item.epubVolumes?.length > 0 || item.pdfVolumes?.length > 0) &&
             item.formats?.length > 1 && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/[0.06] pt-2 font-mono text-[10px] text-[#9c938a]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2 text-[10px] tabular-nums text-ink-muted">
                 {item.epubVolumes?.length > 0 && (
                   <span>EPUB: {item.epubVolumes.length} vol</span>
                 )}
@@ -442,71 +461,69 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
             )}
         </div>
 
-        <div className="flex items-center justify-end gap-1 pt-0.5 text-[11px] font-semibold text-[#8f877f] transition group-hover:text-[#f6f0e4]">
+        <div className="flex items-center justify-end gap-1 pt-0.5 text-[11px] font-medium text-ink-muted transition-colors group-hover:text-ink">
           {expanded ? (
             <>
-              <span>Recolher</span>
+              <span>{t.library.collapseDetails}</span>
               <ChevronUp size={14} aria-hidden="true" />
             </>
           ) : (
             <>
-              <span>Ver volumes e capítulos</span>
+              <span>{t.library.expandDetails}</span>
               <ChevronDown size={14} aria-hidden="true" />
             </>
           )}
         </div>
       </button>
 
-      {/* Detalhe expandido */}
+      {/* Expanded details */}
       {expanded && (
-        <div className="space-y-4 border-t border-white/10 pt-4">
-          {/* Abas quando existem volumes e capítulos avulsos */}
+        <div className="space-y-4 border-t border-line pt-4">
           {hasVolumes && hasIssues && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setTab('volumes')}
-                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                   tab === 'volumes'
-                    ? 'border-[#e0483e] bg-[#e0483e]/15 text-[#fff9f0]'
-                    : 'border-white/12 bg-white/[0.03] text-[#a8a096] hover:bg-white/[0.08] hover:text-white'
+                    ? 'border-hanko bg-hanko-soft text-hanko'
+                    : 'border-line bg-sunk text-ink-secondary hover:border-line-strong hover:text-ink'
                 }`}
               >
-                <Layers size={13} aria-hidden="true" />
-                Volumes ({item.volumes.length})
+                <Layers size={13} strokeWidth={1.5} aria-hidden="true" />
+                {fmt(t.library.volumesTab, { count: item.volumes.length })}
               </button>
               <button
                 type="button"
                 onClick={() => setTab('issues')}
-                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                   tab === 'issues'
-                    ? 'border-[#e0483e] bg-[#e0483e]/15 text-[#fff9f0]'
-                    : 'border-white/12 bg-white/[0.03] text-[#a8a096] hover:bg-white/[0.08] hover:text-white'
+                    ? 'border-hanko bg-hanko-soft text-hanko'
+                    : 'border-line bg-sunk text-ink-secondary hover:border-line-strong hover:text-ink'
                 }`}
               >
-                <FileText size={13} aria-hidden="true" />
-                Capítulos avulsos ({item.issues.length})
+                <FileText size={13} strokeWidth={1.5} aria-hidden="true" />
+                {fmt(t.library.issuesTab, { count: item.issues.length })}
               </button>
             </div>
           )}
 
-          {/* Lista de volumes com seus capítulos */}
           {tab === 'volumes' && hasVolumes && (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 text-xs font-bold tracking-[0.12em] text-[#c9c0b5] uppercase">
-                  <Layers size={13} className="text-[#e0483e]" aria-hidden="true" />
-                  Volumes disponíveis ({item.volumes.length})
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-[0.12em] text-ink-secondary uppercase">
+                  <Layers size={13} strokeWidth={1.5} className="text-hanko" aria-hidden="true" />
+                  {fmt(t.library.availableVolumes, { count: item.volumes.length })}
                 </h3>
                 {item.volumes.length > 1 && anyVolumeHasChapters && (
                   <button
                     type="button"
                     onClick={toggleAllVolumes}
-                    className="text-[11px] font-medium text-[#9c938a] underline underline-offset-2 transition hover:text-[#f6f0e4]"
+                    className="text-[11px] font-medium text-ink-muted underline decoration-line-strong underline-offset-2 transition-colors hover:text-ink"
                   >
                     {openVolumes.size === item.volumes.length
-                      ? 'Recolher todos'
-                      : 'Expandir todos'}
+                      ? t.library.collapseAll
+                      : t.library.expandAll}
                   </button>
                 )}
               </div>
@@ -524,44 +541,46 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
                   return (
                     <div
                       key={vol}
-                      className={`overflow-hidden rounded-lg border bg-[#0b0a0d] transition ${
+                      className={`overflow-hidden rounded-md border bg-paper transition-colors ${
                         isOpen
-                          ? 'border-[#e0483e]/50'
-                          : 'border-white/10 hover:border-white/25'
+                          ? 'border-hanko/50'
+                          : 'border-line hover:border-line-strong'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => toggleVolume(vol)}
                         aria-expanded={isOpen}
-                        className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left transition hover:bg-white/[0.03]"
+                        className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors hover:bg-sunk/60"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           {isOpen ? (
                             <ChevronDown
                               size={14}
-                              className="shrink-0 text-[#e0483e]"
+                              className="shrink-0 text-hanko"
                               aria-hidden="true"
                             />
                           ) : (
                             <ChevronRight
                               size={14}
-                              className="shrink-0 text-[#7c746c]"
+                              className="shrink-0 text-ink-muted"
                               aria-hidden="true"
                             />
                           )}
-                          <span className="rounded bg-[#e0483e]/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#ffb0aa]">
+                          <span className="rounded-[3px] bg-hanko-soft px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-hanko">
                             VOL. {vol}
                           </span>
-                          <span className="truncate text-xs font-semibold text-[#f6f0e4]">
-                            Volume {vol}
+                          <span className="truncate text-xs font-medium text-ink">
+                            {fmt(t.library.volumeLabel, { vol })}
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           {chapters.length > 0 && (
-                            <span className="font-mono text-[11px] text-[#9c938a]">
+                            <span className="text-[11px] tabular-nums text-ink-muted">
                               {chapters.length}{' '}
-                              {chapters.length === 1 ? 'cap' : 'caps'}
+                              {chapters.length === 1
+                                ? t.library.capShort
+                                : t.library.capsShort}
                             </span>
                           )}
                           <FormatBadges formats={formats} size="xs" />
@@ -569,23 +588,23 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
                       </button>
 
                       {isOpen && (
-                        <div className="border-t border-white/[0.08] px-3 py-2.5">
+                        <div className="border-t border-line px-3 py-2.5">
                           {chapters.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
                               {chapters.map((ch, idx) => (
                                 <span
                                   key={`${vol}-${ch}-${idx}`}
-                                  className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 font-mono text-[11px] text-[#f6f0e4]"
+                                  className="rounded-[3px] border border-line bg-surface px-2 py-1 text-[11px] tabular-nums text-ink"
                                 >
                                   {ch}
                                 </span>
                               ))}
                             </div>
                           ) : (
-                            <p className="text-[11px] text-[#8f877f]">
+                            <p className="text-[11px] text-ink-muted">
                               {hasEpub
-                                ? 'Re-sincronize a biblioteca para listar os capítulos deste volume.'
-                                : 'Lista de capítulos não disponível (somente PDF).'}
+                                ? t.library.resyncHint
+                                : t.library.pdfOnlyHint}
                             </p>
                           )}
                         </div>
@@ -597,13 +616,24 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
             </div>
           )}
 
-          {/* Lista de capítulos avulsos */}
           {tab === 'issues' && hasIssues && (
             <div className="space-y-2.5">
-              <h3 className="flex items-center gap-1.5 text-xs font-bold tracking-[0.12em] text-[#c9c0b5] uppercase">
-                <FileText size={13} className="text-[#e0483e]" aria-hidden="true" />
-                Capítulos disponíveis ({item.issues.length})
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-[0.12em] text-ink-secondary uppercase">
+                  <FileText size={13} strokeWidth={1.5} className="text-hanko" aria-hidden="true" />
+                  {fmt(t.library.availableIssues, { count: item.issues.length })}
+                </h3>
+                {hasEpubIssues && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={onAssemble}
+                  >
+                    <Layers size={13} strokeWidth={1.6} aria-hidden="true" />
+                    {t.library.assembleButton}
+                  </Button>
+                )}
+              </div>
               <div className="flex flex-wrap gap-2">
                 {item.issues.map((num) => {
                   const formats = formatsForItem(
@@ -614,9 +644,9 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
                   return (
                     <div
                       key={num}
-                      className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#0b0a0d] px-2.5 py-1.5"
+                      className="flex items-center gap-2 rounded-md border border-line bg-paper px-2.5 py-1.5"
                     >
-                      <span className="font-mono text-xs font-semibold text-[#f6f0e4]">
+                      <span className="text-xs font-medium tabular-nums text-ink">
                         CAP. {num}
                       </span>
                       <FormatBadges formats={formats} size="xs" />
@@ -624,6 +654,14 @@ function LibraryCard({ item, expanded, onToggle }: LibraryCardProps) {
                   )
                 })}
               </div>
+            </div>
+          )}
+          {hasIssues && hasEpubIssues && tab === 'volumes' && (
+            <div className="flex items-center justify-end border-t border-line pt-3">
+              <Button variant="secondary" size="sm" onClick={onAssemble}>
+                <Layers size={13} strokeWidth={1.6} aria-hidden="true" />
+                {t.library.assembleButton}
+              </Button>
             </div>
           )}
         </div>

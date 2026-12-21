@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Instala o toolchain do Mangá to EPUB (go, node, bun), instalando só o que
+# Instala o toolchain do Hanko Press (go, node, bun), instalando só o que
 # estiver faltando. Suporta macOS e Linux.
 set -euo pipefail
 

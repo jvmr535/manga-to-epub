@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"manga-to-epub/internal/domain"
@@ -45,7 +47,18 @@ type DownloadRequest struct {
 	Metadata      *domain.Manga
 }
 
+// queuedJob represents a job waiting for the active job to finish.
+type queuedJob struct {
+	id     string
+	src    domain.Source
+	job    *domain.Job
+	ctx    context.Context
+	paused *atomic.Bool
+}
+
 // Downloader runs batch chapter downloads as background jobs and emits progress.
+// Jobs are executed strictly one at a time in a FIFO waiting queue to avoid
+// concurrent downloads across works.
 type Downloader struct {
 	reg   SourceRegistry
 	store PageSaver
@@ -63,10 +76,13 @@ type Downloader struct {
 	slot       chan struct{}
 	maxWorkers int
 
-	mu      sync.Mutex
-	jobs    map[string]*domain.Job
-	cancels map[string]context.CancelFunc
-	seq     int
+	mu          sync.Mutex
+	jobs        map[string]*domain.Job
+	cancels     map[string]context.CancelFunc
+	pauseFlags  map[string]*atomic.Bool
+	activeJobID string
+	jobQueue    []queuedJob
+	seq         int
 }
 
 // Option configura um Downloader na construção.
@@ -131,6 +147,7 @@ func NewDownloader(reg SourceRegistry, store PageSaver, bus *EventBus, opts ...O
 		maxWorkers:  3,
 		jobs:        map[string]*domain.Job{},
 		cancels:     map[string]context.CancelFunc{},
+		pauseFlags:  map[string]*atomic.Bool{},
 	}
 	for _, o := range opts {
 		o(d)
@@ -178,13 +195,13 @@ func (d *Downloader) loadHistory() {
 }
 
 // ClearHistory remove do histórico todos os jobs já finalizados
-// (concluídos/falhos/cancelados), preservando os que estão rodando ou na fila.
+// (concluídos/falhos/cancelados), preservando os que estão rodando, na fila ou pausados.
 // Os arquivos já baixados no disco não são tocados. Devolve quantos removeu.
 func (d *Downloader) ClearHistory() int {
 	d.mu.Lock()
 	var ids []string
 	for id, j := range d.jobs {
-		if j.Status == domain.StatusRunning || j.Status == domain.StatusQueued {
+		if j.Status == domain.StatusRunning || j.Status == domain.StatusQueued || j.Status == domain.StatusPaused {
 			continue
 		}
 		ids = append(ids, id)
@@ -192,6 +209,7 @@ func (d *Downloader) ClearHistory() int {
 	for _, id := range ids {
 		delete(d.jobs, id)
 		delete(d.cancels, id)
+		delete(d.pauseFlags, id)
 	}
 	d.mu.Unlock()
 	if d.repo != nil {
@@ -255,11 +273,16 @@ func (d *Downloader) Enqueue(req DownloadRequest) (string, error) {
 	}
 	d.jobs[id] = job
 	ctx, cancel := context.WithCancel(context.Background())
+	paused := &atomic.Bool{}
 	d.cancels[id] = cancel
+	d.pauseFlags[id] = paused
+	startNow := d.scheduleJobLocked(ctx, src, job, paused)
 	d.mu.Unlock()
 
 	d.persist(id)
-	go d.run(ctx, src, job)
+	if startNow {
+		go d.run(ctx, src, job, paused)
+	}
 	return id, nil
 }
 
@@ -329,20 +352,82 @@ func (d *Downloader) Retry(id string, f RetryFilter) (string, error) {
 	}
 	job.CompletedChapters = completed
 	job.Status = domain.StatusQueued
-	// encerra um ctx anterior (no-op se o run() já terminou) e liga um novo run
+	// encerra um ctx anterior (no-op se o run() já terminou) e enfileira um novo run
 	if cancel := d.cancels[id]; cancel != nil {
 		cancel()
 	}
+	d.removeFromQueueLocked(id)
 	ctx, cancel := context.WithCancel(context.Background())
+	paused := &atomic.Bool{}
 	d.cancels[id] = cancel
+	d.pauseFlags[id] = paused
+	startNow := d.scheduleJobLocked(ctx, src, job, paused)
 	d.mu.Unlock()
 
 	d.persist(id)
-	go d.run(ctx, src, job)
+	if startNow {
+		go d.run(ctx, src, job, paused)
+	}
 	return id, nil
 }
 
-// Remove tira um job do histórico (cancelando-o antes, se estiver rodando).
+// scheduleJobLocked inicia o job imediatamente se não houver outro em execução;
+// caso contrário, adiciona ao fim da fila de espera FIFO.
+// Deve ser chamado com d.mu travado.
+func (d *Downloader) scheduleJobLocked(ctx context.Context, src domain.Source, job *domain.Job, paused *atomic.Bool) bool {
+	if d.activeJobID == "" {
+		d.activeJobID = job.ID
+		return true
+	}
+	d.jobQueue = append(d.jobQueue, queuedJob{
+		id:     job.ID,
+		src:    src,
+		job:    job,
+		ctx:    ctx,
+		paused: paused,
+	})
+	return false
+}
+
+// removeFromQueueLocked remove o job da fila de espera se ele ainda não iniciou.
+// Deve ser chamado com d.mu travado.
+func (d *Downloader) removeFromQueueLocked(id string) bool {
+	for i, q := range d.jobQueue {
+		if q.id == id {
+			d.jobQueue = append(d.jobQueue[:i], d.jobQueue[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// finishAndStartNext libera o slot de obra ativa e inicia o próximo job válido
+// da fila de espera FIFO.
+func (d *Downloader) finishAndStartNext(finishedID string) {
+	d.mu.Lock()
+	if d.activeJobID != finishedID {
+		d.mu.Unlock()
+		return
+	}
+	d.activeJobID = ""
+	for len(d.jobQueue) > 0 {
+		next := d.jobQueue[0]
+		d.jobQueue = d.jobQueue[1:]
+		if _, exists := d.jobs[next.id]; !exists {
+			continue
+		}
+		if next.ctx.Err() != nil {
+			continue
+		}
+		d.activeJobID = next.id
+		d.mu.Unlock()
+		go d.run(next.ctx, next.src, next.job, next.paused)
+		return
+	}
+	d.mu.Unlock()
+}
+
+// Remove tira um job do histórico (cancelando-o antes, se estiver rodando ou na fila).
 func (d *Downloader) Remove(id string) error {
 	d.mu.Lock()
 	if _, ok := d.jobs[id]; !ok {
@@ -352,8 +437,10 @@ func (d *Downloader) Remove(id string) error {
 	if cancel := d.cancels[id]; cancel != nil {
 		cancel()
 	}
+	d.removeFromQueueLocked(id)
 	delete(d.jobs, id)
 	delete(d.cancels, id)
+	delete(d.pauseFlags, id)
 	d.mu.Unlock()
 	if d.repo != nil {
 		_ = d.repo.DeleteJob(id)
@@ -369,8 +456,16 @@ const maxBlockWaits = 12
 // antes de ser marcado como falha definitiva (2 retries = até 3 tentativas).
 const maxChapterRetries = 2
 
-func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job) {
+func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job, paused *atomic.Bool) {
+	defer d.finishAndStartNext(job.ID)
 	d.setJobStatus(job.ID, domain.StatusRunning)
+
+	stopStatus := func() domain.JobStatus {
+		if paused != nil && paused.Load() {
+			return domain.StatusPaused
+		}
+		return domain.StatusCanceled
+	}
 
 	// Agrupa os índices pendentes por volume mantendo a ordem original.
 	type volGroup struct {
@@ -411,12 +506,12 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 	runWithRetry := func(i int, allowDefer bool) bool {
 		for attempt := 0; attempt <= maxChapterRetries; attempt++ {
 			if ctx.Err() != nil {
-				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.setTaskStatus(job.ID, i, stopStatus(), "")
 				d.persist(job.ID)
 				return false
 			}
 			if !d.acquire(ctx) {
-				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.setTaskStatus(job.ID, i, stopStatus(), "")
 				d.persist(job.ID)
 				return false
 			}
@@ -428,6 +523,11 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 				d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
 					ChapterNumber: job.Tasks[i].Chapter.Number})
 				return true
+			}
+			if ctx.Err() != nil {
+				d.setTaskStatus(job.ID, i, stopStatus(), "")
+				d.persist(job.ID)
+				return false
 			}
 			wait := retryDelayFor(err)
 			if attempt < maxChapterRetries && ctx.Err() == nil {
@@ -465,8 +565,9 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 
 	for gi, grp := range groups {
 		if ctx.Err() != nil {
+			st := stopStatus()
 			for _, i := range grp.indices {
-				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.setTaskStatus(job.ID, i, st, "")
 				d.persist(job.ID)
 			}
 			continue
@@ -533,7 +634,7 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 		d.pause(ctx, 20*time.Second)
 		for _, i := range deferred {
 			if ctx.Err() != nil {
-				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.setTaskStatus(job.ID, i, stopStatus(), "")
 				d.persist(job.ID)
 				continue
 			}
@@ -545,7 +646,7 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 
 	final := domain.StatusCompleted
 	if ctx.Err() != nil {
-		final = domain.StatusCanceled
+		final = stopStatus()
 	} else if failed {
 		final = domain.StatusFailed
 	}
@@ -750,7 +851,8 @@ func (d *Downloader) persist(id string) {
 	}
 }
 
-// List returns a snapshot copy of every job.
+// List returns a snapshot copy of every job in deterministic FIFO queue order
+// (oldest first, matching jobstore.LoadJobs).
 func (d *Downloader) List() []domain.Job {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -758,6 +860,16 @@ func (d *Downloader) List() []domain.Job {
 	for _, j := range d.jobs {
 		out = append(out, copyJob(j))
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		si, sj := seqOf(out[i].ID), seqOf(out[j].ID)
+		if si != sj {
+			return si < sj
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -772,15 +884,78 @@ func (d *Downloader) Get(id string) (domain.Job, error) {
 	return copyJob(j), nil
 }
 
-// Cancel stops a running job if present.
-func (d *Downloader) Cancel(id string) error {
+// Pause stops a running job or removes a queued job from the waiting queue,
+// preserving its progress so it can be resumed later. When pausing the active
+// job, the next valid job in the queue starts automatically as soon as the
+// current run exits.
+func (d *Downloader) Pause(id string) error {
 	d.mu.Lock()
-	cancel, ok := d.cancels[id]
-	d.mu.Unlock()
+	j, ok := d.jobs[id]
 	if !ok {
+		d.mu.Unlock()
 		return domain.ErrJobNotFound
 	}
-	cancel()
+	switch j.Status {
+	case domain.StatusCompleted, domain.StatusCanceled, domain.StatusFailed, domain.StatusPaused:
+		d.mu.Unlock()
+		return nil
+	}
+	if flag := d.pauseFlags[id]; flag != nil {
+		flag.Store(true)
+	}
+	cancel := d.cancels[id]
+	if cancel != nil {
+		cancel()
+	}
+	removedFromQueue := d.removeFromQueueLocked(id)
+	pausedQueued := false
+	if removedFromQueue && j.Status == domain.StatusQueued {
+		for i := range j.Tasks {
+			if j.Tasks[i].Status == domain.StatusQueued {
+				j.Tasks[i].Status = domain.StatusPaused
+			}
+		}
+		j.Status = domain.StatusPaused
+		pausedQueued = true
+	}
+	d.mu.Unlock()
+	if pausedQueued {
+		d.persist(id)
+		d.bus.Publish(domain.Event{Type: domain.EventJobDone, JobID: id, Status: domain.StatusPaused})
+	}
+	return nil
+}
+
+// Cancel stops a running job or removes a queued job from the waiting queue.
+func (d *Downloader) Cancel(id string) error {
+	d.mu.Lock()
+	j, exists := d.jobs[id]
+	if !exists {
+		d.mu.Unlock()
+		return domain.ErrJobNotFound
+	}
+	if flag := d.pauseFlags[id]; flag != nil {
+		flag.Store(false)
+	}
+	if cancel := d.cancels[id]; cancel != nil {
+		cancel()
+	}
+	removedFromQueue := d.removeFromQueueLocked(id)
+	canceledImmediate := false
+	if (removedFromQueue && j.Status == domain.StatusQueued) || j.Status == domain.StatusPaused {
+		for i := range j.Tasks {
+			if j.Tasks[i].Status == domain.StatusQueued || j.Tasks[i].Status == domain.StatusPaused {
+				j.Tasks[i].Status = domain.StatusCanceled
+			}
+		}
+		j.Status = domain.StatusCanceled
+		canceledImmediate = true
+	}
+	d.mu.Unlock()
+	if canceledImmediate {
+		d.persist(id)
+		d.bus.Publish(domain.Event{Type: domain.EventJobDone, JobID: id, Status: domain.StatusCanceled})
+	}
 	return nil
 }
 

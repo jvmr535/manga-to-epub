@@ -69,6 +69,7 @@ func main() {
 		return storage.New(root)
 	}, downloader, history)
 	librarySync := usecase.NewLibrarySync(settings.DownloadDir, history)
+	volumeAssembler := usecase.NewVolumeAssembler(settings.DownloadDir, library, librarySync, storage.Sanitize)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
@@ -99,9 +100,10 @@ func main() {
 		Files:        store,
 		Editor:       editor,
 		FolderEditor: folderEditor,
-		Epub:         epubGen,
-		LibrarySync:  librarySync,
-		Mounts:       history,
+		Epub:            epubGen,
+		LibrarySync:     librarySync,
+		VolumeAssembler: volumeAssembler,
+		Mounts:          history,
 	})
 
 	srv := &http.Server{Addr: cfg.Addr, Handler: server.Handler()}

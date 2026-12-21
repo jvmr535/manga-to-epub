@@ -38,6 +38,8 @@ type Deps struct {
 	Epub *usecase.EpubGenerator
 	// LibrarySync indexa em SQLite os volumes/capítulos EPUB já baixados.
 	LibrarySync *usecase.LibrarySync
+	// VolumeAssembler analisa a pasta Issues local contra os trackers e monta volumes em Volumes/.
+	VolumeAssembler *usecase.VolumeAssembler
 	// Mounts persiste as montagens de volumes da obra (sobrevivem a fechar o app).
 	Mounts MountStore
 }
@@ -87,6 +89,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/downloads", s.clearHistory)
 	s.mux.HandleFunc("GET /api/downloads/{id}", s.getJob)
 	s.mux.HandleFunc("DELETE /api/downloads/{id}", s.cancelJob)
+	s.mux.HandleFunc("POST /api/downloads/{id}/pause", s.pauseJob)
 	s.mux.HandleFunc("POST /api/downloads/{id}/retry", s.retryJob)
 	s.mux.HandleFunc("GET /api/downloads/{id}/verify", s.verifyJob)
 	s.mux.HandleFunc("POST /api/downloads/{id}/remove", s.removeJob)
@@ -131,6 +134,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/library", s.listLibrary)
 	s.mux.HandleFunc("POST /api/library/sync", s.syncLibrary)
 	s.mux.HandleFunc("GET /api/library/status", s.libraryStatus)
+	s.mux.HandleFunc("POST /api/library/assemble/analyze", s.analyzeAssembleVolumes)
+	s.mux.HandleFunc("POST /api/library/assemble/build", s.buildAssembleVolumes)
 	// Montagens salvas — persistência dos volumes montados na tela da obra.
 	s.mux.HandleFunc("GET /api/mounts", s.listMounts)
 	s.mux.HandleFunc("DELETE /api/mounts", s.clearMounts)
@@ -997,6 +1002,14 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, job)
 }
 
+func (s *Server) pauseJob(w http.ResponseWriter, r *http.Request) {
+	if err := s.deps.Downloads.Pause(r.PathValue("id")); err != nil {
+		writeUseErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 	if err := s.deps.Downloads.Cancel(r.PathValue("id")); err != nil {
 		writeUseErr(w, err)
@@ -1151,6 +1164,47 @@ func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
 	res, err := s.deps.LibrarySync.Status(q.Get("titleEn"), q.Get("title"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// analyzeAssembleVolumes compares local chapter EPUBs in Issues/ with tracker volumes.
+func (s *Server) analyzeAssembleVolumes(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VolumeAssembler == nil {
+		writeError(w, http.StatusNotImplemented, "volume assembler unavailable")
+		return
+	}
+	var req usecase.VolumeAnalyzeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Author) == "" || strings.TrimSpace(req.WorkName) == "" {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	plan, err := s.deps.VolumeAssembler.Analyze(r.Context(), req)
+	if err != nil {
+		writeUseErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
+}
+
+// buildAssembleVolumes builds volume EPUBs (and optionally PDFs) from local Issues/ without removing Issues/.
+func (s *Server) buildAssembleVolumes(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VolumeAssembler == nil {
+		writeError(w, http.StatusNotImplemented, "volume assembler unavailable")
+		return
+	}
+	var req domain.VolumeBuildRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Author) == "" || strings.TrimSpace(req.WorkName) == "" || len(req.Volumes) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.Format == "" && s.deps.Settings != nil {
+		req.Format = s.deps.Settings.EpubSettings().Format
+	}
+	res, err := s.deps.VolumeAssembler.Build(r.Context(), req)
+	if err != nil {
+		writeUseErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

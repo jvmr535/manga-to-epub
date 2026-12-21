@@ -1,4 +1,4 @@
-# Mangá to EPUB — orquestração de dev.
+# Hanko Press — orquestração de dev.
 # Backend Go em :8080, frontend TanStack em :3000.
 
 BACKEND_DIR := app/backend

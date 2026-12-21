@@ -1,6 +1,6 @@
 # Architecture
 
-**Mangá to EPUB** is a local, single-user web application that downloads manga
+**Hanko Press** is a local, single-user web application that downloads manga
 from multiple HTTP sources (**MangaDex** and **ComickZ**) and builds **EPUB 3
 fixed-layout** files with full Calibre-compatible metadata and clean folder
 organization.
@@ -53,7 +53,9 @@ cmd/server  Composition root — wires dependencies and starts the HTTP server.
   port (`Info`, `Search`, `Chapters`, `DownloadChapter`).
 - **`usecase`** —
   - `Library`: search & chapter listing via the active `Source` registry.
-  - `Downloader`: background job queue with:
+  - `Downloader`: background **FIFO job queue** (strictly one work running at
+    a time; subsequent enqueues/retries stay `queued` until the active work
+    completes) with:
     - **Parallel chapter workers**: up to **`3` chapters in parallel**
       (`maxWorkers = 3`) both inside volumes and for loose chapters, with no
       artificial delay between chapters or volumes (`volumeDelay = 0`,

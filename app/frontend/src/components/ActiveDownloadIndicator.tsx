@@ -103,7 +103,7 @@ export function HeaderDownloadBadge() {
     return (
       <Link
         to="/downloads"
-        className="hidden items-center gap-1.5 rounded-lg border border-red-800/60 bg-red-950/60 px-2.5 py-1.5 font-mono text-[11px] font-medium text-red-300 transition hover:bg-red-900/50 sm:flex"
+        className="hidden items-center gap-1.5 rounded-md border border-hanko/35 bg-hanko-soft px-2.5 py-1 text-[11px] font-medium tabular-nums text-hanko transition-colors hover:bg-hanko hover:text-hanko-ink sm:flex"
         title={`${failedCount} download(s) com erro — clique para ver`}
       >
         <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />

@@ -47,3 +47,67 @@ type LibraryWorkStatus struct {
 	VolumeChapters map[string][]string `json:"volumeChapters"`
 	SyncedAt       time.Time           `json:"syncedAt,omitempty"`
 }
+
+// VolumeAssemblyStatus describes whether a tracker volume has all its chapters
+// downloaded locally in the work's Issues folder.
+type VolumeAssemblyStatus string
+
+const (
+	VolumeStatusComplete VolumeAssemblyStatus = "complete"
+	VolumeStatusPartial  VolumeAssemblyStatus = "partial"
+	VolumeStatusMissing  VolumeAssemblyStatus = "missing"
+)
+
+// VolumeAssemblyItem summarizes one volume planned from local Issues and tracker metadata.
+type VolumeAssemblyItem struct {
+	Number           string               `json:"number"`
+	Label            string               `json:"label"`
+	Tag              string               `json:"tag"`
+	Status           VolumeAssemblyStatus `json:"status"`
+	AlreadyExists    bool                 `json:"alreadyExists"`
+	LocalChapters    []string             `json:"localChapters"`
+	MissingChapters  []Chapter            `json:"missingChapters"`
+	ExpectedChapters []string             `json:"expectedChapters"`
+}
+
+// VolumeAssemblyPlan is returned by analyzing a work's local Issues folder against a tracker.
+type VolumeAssemblyPlan struct {
+	Author          string               `json:"author"`
+	WorkName        string               `json:"workName"`
+	Source          string               `json:"source"`
+	Slug            string               `json:"slug"`
+	Lang            string               `json:"lang"`
+	Title           string               `json:"title"`
+	Manga           *Manga               `json:"manga,omitempty"`
+	LocalIssues     []string             `json:"localIssues"`
+	PdfOnlyIssues   []string             `json:"pdfOnlyIssues"`
+	ExistingVolumes []string             `json:"existingVolumes"`
+	Volumes         []VolumeAssemblyItem `json:"volumes"`
+	UnmappedLocal   []string             `json:"unmappedLocal"`
+}
+
+// VolumeBuildItem specifies a single volume to assemble from local chapter EPUBs.
+type VolumeBuildItem struct {
+	Number   string   `json:"number"`
+	Label    string   `json:"label"`
+	Chapters []string `json:"chapters"`
+}
+
+// VolumeBuildRequest configures assembling one or more volumes from Issues into Volumes.
+type VolumeBuildRequest struct {
+	Author    string            `json:"author"`
+	WorkName  string            `json:"workName"`
+	Volumes   []VolumeBuildItem `json:"volumes"`
+	Direction EpubDirection     `json:"direction,omitempty"`
+	Format    ExportFormat      `json:"format,omitempty"`
+	Metadata  *Manga            `json:"metadata,omitempty"`
+}
+
+// VolumeBuildResult reports the assembled volume files created in Volumes/.
+type VolumeBuildResult struct {
+	Dir             string   `json:"dir"`
+	Count           int      `json:"count"`
+	Files           []string `json:"files"`
+	IssuesPreserved bool     `json:"issuesPreserved"`
+	SkippedChapters []string `json:"skippedChapters,omitempty"`
+}

@@ -1,6 +1,6 @@
-# Mangá to EPUB — Frontend
+# Hanko Press — Frontend
 
-Interface React 19 / TanStack Start do **Mangá to EPUB**.
+Interface React 19 / TanStack Start do **Hanko Press**.
 
 ## Desenvolvimento
 

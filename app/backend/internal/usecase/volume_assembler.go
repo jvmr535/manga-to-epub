@@ -1,0 +1,458 @@
+package usecase
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"manga-to-epub/internal/domain"
+	"manga-to-epub/internal/infra/epub"
+	"manga-to-epub/internal/infra/pdf"
+)
+
+// VolumeAnalyzeRequest configures analyzing a work's local Issues folder against a tracker.
+type VolumeAnalyzeRequest struct {
+	Author   string `json:"author"`
+	WorkName string `json:"workName"`
+	Source   string `json:"source"`
+	Slug     string `json:"slug"`
+	Lang     string `json:"lang"`
+}
+
+// VolumeAssembler analyzes local chapter EPUBs in <Root>/<Author>/<Work>/Issues
+// against tracker volume metadata and assembles volume EPUBs (and optionally PDFs)
+// into <Root>/<Author>/<Work>/Volumes without modifying or removing Issues/.
+type VolumeAssembler struct {
+	rootFn   func() string
+	library  *Library
+	sync     *LibrarySync
+	sanitize func(string) string
+}
+
+// NewVolumeAssembler creates a VolumeAssembler service.
+func NewVolumeAssembler(rootFn func() string, library *Library, sync *LibrarySync, sanitize func(string) string) *VolumeAssembler {
+	return &VolumeAssembler{
+		rootFn:   rootFn,
+		library:  library,
+		sync:     sync,
+		sanitize: sanitize,
+	}
+}
+
+func (a *VolumeAssembler) cleanName(s string) string {
+	if a.sanitize != nil {
+		return a.sanitize(s)
+	}
+	r := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_")
+	out := strings.TrimSpace(r.Replace(s))
+	if out == "" {
+		return "manga"
+	}
+	return out
+}
+
+func (a *VolumeAssembler) workDir(author, workName string) (string, error) {
+	root := strings.TrimSpace(a.rootFn())
+	if root == "" {
+		return "", fmt.Errorf("pasta de downloads não configurada")
+	}
+	cleanAuthor := filepath.Base(strings.TrimSpace(author))
+	cleanWork := filepath.Base(strings.TrimSpace(workName))
+	if cleanAuthor == "" || cleanAuthor == "." || cleanAuthor == ".." ||
+		cleanWork == "" || cleanWork == "." || cleanWork == ".." {
+		return "", domain.ErrNotFound
+	}
+	target := filepath.Join(root, cleanAuthor, cleanWork)
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		return "", domain.ErrNotFound
+	}
+	return target, nil
+}
+
+// Analyze scans <Root>/<Author>/<Work>/Issues for downloaded chapter EPUBs and
+// compares them against the tracker's official volume grouping for the chosen language.
+func (a *VolumeAssembler) Analyze(ctx context.Context, req VolumeAnalyzeRequest) (domain.VolumeAssemblyPlan, error) {
+	workPath, err := a.workDir(req.Author, req.WorkName)
+	if err != nil {
+		return domain.VolumeAssemblyPlan{}, err
+	}
+
+	issDir := filepath.Join(workPath, "Issues")
+	volDir := filepath.Join(workPath, "Volumes")
+
+	localByNum := scanIssueEPUBs(issDir)
+	epubIssues, pdfIssues, _ := scanBookTags(issDir, capTagRe, false)
+	epubSet := toSet(epubIssues)
+	var pdfOnly []string
+	for _, n := range pdfIssues {
+		if !epubSet[n] {
+			pdfOnly = append(pdfOnly, n)
+		}
+	}
+	if pdfOnly == nil {
+		pdfOnly = []string{}
+	}
+
+	epubVols, pdfVols, _ := scanBookTags(volDir, volTagRe, false)
+	existingVols := mergeSortedNums(epubVols, pdfVols)
+	existingVolSet := toSet(existingVols)
+
+	lang := strings.TrimSpace(req.Lang)
+	if lang != "en" {
+		lang = "pt-br"
+	}
+
+	plan := domain.VolumeAssemblyPlan{
+		Author:          req.Author,
+		WorkName:        req.WorkName,
+		Source:          req.Source,
+		Slug:            req.Slug,
+		Lang:            lang,
+		Title:           req.WorkName,
+		LocalIssues:     epubIssues,
+		PdfOnlyIssues:   pdfOnly,
+		ExistingVolumes: existingVols,
+		Volumes:         []domain.VolumeAssemblyItem{},
+		UnmappedLocal:   []string{},
+	}
+
+	if req.Source == "" || req.Slug == "" || a.library == nil {
+		plan.UnmappedLocal = append([]string{}, epubIssues...)
+		return plan, nil
+	}
+
+	list, err := a.library.Chapters(domain.WithLang(ctx, lang), req.Source, req.Slug)
+	if err != nil {
+		return domain.VolumeAssemblyPlan{}, err
+	}
+	plan.Title = list.Manga.Title
+	m := list.Manga
+	plan.Manga = &m
+
+	type volGroup struct {
+		number   string
+		label    string
+		chapters []domain.Chapter
+		seen     map[string]bool
+	}
+	groups := map[string]*volGroup{}
+
+	for _, ch := range list.Chapters {
+		volLabel := strings.TrimSpace(ch.Volume)
+		if volLabel == "" {
+			continue
+		}
+		volNum := extractFirstNumber(volLabel)
+		if volNum == "" {
+			volNum = strings.ToLower(volLabel)
+		}
+		g, ok := groups[volNum]
+		if !ok {
+			g = &volGroup{
+				number: volNum,
+				label:  volLabel,
+				seen:   map[string]bool{},
+			}
+			groups[volNum] = g
+		}
+		chNum := normalizeNum(ch.Number)
+		if chNum == "" || g.seen[chNum] {
+			continue
+		}
+		g.seen[chNum] = true
+		g.chapters = append(g.chapters, ch)
+	}
+
+	volKeys := make([]string, 0, len(groups))
+	for k := range groups {
+		volKeys = append(volKeys, k)
+	}
+	sortNumStrings(volKeys)
+
+	mappedLocal := map[string]bool{}
+	for _, vk := range volKeys {
+		g := groups[vk]
+		sort.Slice(g.chapters, func(i, j int) bool {
+			ai, _ := strconv.ParseFloat(strings.TrimSpace(g.chapters[i].Number), 64)
+			aj, _ := strconv.ParseFloat(strings.TrimSpace(g.chapters[j].Number), 64)
+			return ai < aj
+		})
+
+		localChs := []string{}
+		expectedChs := []string{}
+		missingChs := []domain.Chapter{}
+
+		for _, ch := range g.chapters {
+			norm := normalizeNum(ch.Number)
+			expectedChs = append(expectedChs, norm)
+			if _, ok := localByNum[norm]; ok {
+				localChs = append(localChs, norm)
+				mappedLocal[norm] = true
+			} else {
+				missingChs = append(missingChs, ch)
+			}
+		}
+
+		status := domain.VolumeStatusMissing
+		switch {
+		case len(localChs) > 0 && len(missingChs) == 0:
+			status = domain.VolumeStatusComplete
+		case len(localChs) > 0 && len(missingChs) > 0:
+			status = domain.VolumeStatusPartial
+		}
+
+		plan.Volumes = append(plan.Volumes, domain.VolumeAssemblyItem{
+			Number:           g.number,
+			Label:            g.label,
+			Tag:              formatVolTag(g.number, g.label),
+			Status:           status,
+			AlreadyExists:    existingVolSet[g.number],
+			LocalChapters:    localChs,
+			MissingChapters:  missingChs,
+			ExpectedChapters: expectedChs,
+		})
+	}
+
+	for _, n := range epubIssues {
+		if !mappedLocal[n] {
+			plan.UnmappedLocal = append(plan.UnmappedLocal, n)
+		}
+	}
+	return plan, nil
+}
+
+// Build assembles the requested volumes by extracting ordered pages from the
+// local chapter EPUBs in Issues/ and writing new volume files into Volumes/.
+// Files inside Issues/ are never modified or deleted.
+func (a *VolumeAssembler) Build(_ context.Context, req domain.VolumeBuildRequest) (domain.VolumeBuildResult, error) {
+	if len(req.Volumes) == 0 {
+		return domain.VolumeBuildResult{}, fmt.Errorf("nenhum volume selecionado para montagem")
+	}
+	workPath, err := a.workDir(req.Author, req.WorkName)
+	if err != nil {
+		return domain.VolumeBuildResult{}, err
+	}
+
+	issDir := filepath.Join(workPath, "Issues")
+	outRoot := filepath.Join(workPath, "Volumes")
+	localByNum := scanIssueEPUBs(issDir)
+	if len(localByNum) == 0 {
+		return domain.VolumeBuildResult{}, fmt.Errorf("nenhum capítulo EPUB encontrado na pasta Issues")
+	}
+
+	format := domain.NormalizeExportFormat(req.Format)
+	wantEpub := format == domain.ExportFormatEpub || format == domain.ExportFormatBoth
+	wantPDF := format == domain.ExportFormatPDF || format == domain.ExportFormatBoth
+	dir := string(req.Direction)
+	if dir != epub.DirectionRTL {
+		dir = epub.DirectionLTR
+	}
+
+	authorDir := a.cleanName(req.Author)
+	workTitle := strings.TrimSpace(req.WorkName)
+	res := domain.VolumeBuildResult{
+		Dir:             outRoot,
+		Files:           []string{},
+		IssuesPreserved: true,
+	}
+	skippedSet := map[string]bool{}
+
+	for _, vol := range req.Volumes {
+		chNums := make([]string, 0, len(vol.Chapters))
+		seenCh := map[string]bool{}
+		for _, raw := range vol.Chapters {
+			norm := normalizeNum(raw)
+			if norm == "" || seenCh[norm] {
+				continue
+			}
+			seenCh[norm] = true
+			chNums = append(chNums, norm)
+		}
+		sortNumStrings(chNums)
+
+		var chapters []epub.Chapter
+		var fallbackMeta epub.BookMetadata
+		hasFallbackMeta := false
+
+		for _, num := range chNums {
+			epubPath, ok := localByNum[num]
+			if !ok {
+				if !skippedSet[num] {
+					skippedSet[num] = true
+					res.SkippedChapters = append(res.SkippedChapters, num)
+				}
+				continue
+			}
+			meta, pages, err := epub.ReadPages(epubPath)
+			if err != nil {
+				return res, fmt.Errorf("ler capítulo %s: %w", num, err)
+			}
+			if !hasFallbackMeta {
+				fallbackMeta = meta
+				hasFallbackMeta = true
+			}
+			if len(pages) > 0 {
+				chapters = append(chapters, epub.Chapter{
+					Title: "Cap " + num,
+					Pages: pages,
+				})
+			}
+		}
+
+		if len(chapters) == 0 {
+			continue
+		}
+
+		seriesIdx := extractFirstNumber(vol.Number)
+		if seriesIdx == "" {
+			seriesIdx = extractFirstNumber(vol.Label)
+		}
+		volTag := formatVolTag(seriesIdx, vol.Label)
+		bookTitle := fmt.Sprintf("%s %s", strings.ToUpper(workTitle), volTag)
+		cleanTitle := a.cleanName(bookTitle)
+
+		authors, artists, subjects := fallbackMeta.Authors, fallbackMeta.Artists, fallbackMeta.Subjects
+		description, date, publisher, language := fallbackMeta.Description, fallbackMeta.Date, fallbackMeta.Publisher, fallbackMeta.Language
+		bookID := ""
+		if req.Metadata != nil {
+			if len(req.Metadata.Authors) > 0 {
+				authors = req.Metadata.Authors
+			}
+			if len(req.Metadata.Artists) > 0 {
+				artists = req.Metadata.Artists
+			}
+			if req.Metadata.Description != "" {
+				description = req.Metadata.Description
+			}
+			if req.Metadata.Year > 0 {
+				date = strconv.Itoa(req.Metadata.Year)
+			}
+			if req.Metadata.Publisher != "" {
+				publisher = req.Metadata.Publisher
+			}
+			if req.Metadata.Language != "" {
+				language = req.Metadata.Language
+			}
+			if len(req.Metadata.Tags) > 0 {
+				subjects = append([]string{}, req.Metadata.Tags...)
+				if req.Metadata.Demographic != "" {
+					subjects = append(subjects, req.Metadata.Demographic)
+				}
+			}
+			if req.Metadata.MangaID != "" && seriesIdx != "" {
+				bookID = fmt.Sprintf("urn:mangadex:%s:volume:%s", req.Metadata.MangaID, seriesIdx)
+			}
+		}
+		if len(authors) == 0 && strings.TrimSpace(req.Author) != "" {
+			authors = []string{strings.TrimSpace(req.Author)}
+		}
+		if language == "" {
+			language = "pt-BR"
+		}
+
+		if wantEpub {
+			fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
+			outPath := filepath.Join(outRoot, fileName)
+			cfg := epub.BookConfig{
+				ID:          bookID,
+				Title:       bookTitle,
+				Series:      workTitle,
+				SeriesIndex: seriesIdx,
+				Authors:     authors,
+				Artists:     artists,
+				Description: description,
+				Date:        date,
+				Publisher:   publisher,
+				Subjects:    subjects,
+				Language:    language,
+				Direction:   dir,
+				Chapters:    chapters,
+			}
+			if err := epub.WriteFile(outPath, cfg); err != nil {
+				return res, err
+			}
+			res.Files = append(res.Files, fileName)
+			res.Count++
+		}
+
+		if wantPDF {
+			pdfName := fmt.Sprintf("%s - %s.pdf", cleanTitle, authorDir)
+			pdfPath := filepath.Join(outRoot, pdfName)
+			pdfChapters := make([]pdf.Chapter, 0, len(chapters))
+			for _, ch := range chapters {
+				pages := make([]pdf.Page, 0, len(ch.Pages))
+				for _, p := range ch.Pages {
+					pages = append(pages, pdf.Page{Name: p.Name, Data: p.Data})
+				}
+				pdfChapters = append(pdfChapters, pdf.Chapter{Title: ch.Title, Pages: pages})
+			}
+			pdfCfg := pdf.BookConfig{
+				Title:       bookTitle,
+				Series:      workTitle,
+				SeriesIndex: seriesIdx,
+				Authors:     authors,
+				Artists:     artists,
+				Description: description,
+				Date:        date,
+				Publisher:   publisher,
+				Subjects:    subjects,
+				Language:    language,
+				Chapters:    pdfChapters,
+			}
+			if err := pdf.WriteFile(pdfPath, pdfCfg); err != nil {
+				return res, err
+			}
+			res.Files = append(res.Files, pdfName)
+			res.Count++
+		}
+	}
+
+	if len(res.SkippedChapters) > 0 {
+		sortNumStrings(res.SkippedChapters)
+	}
+	if res.Count == 0 {
+		return res, fmt.Errorf("nenhum volume pôde ser montado com os capítulos locais")
+	}
+
+	if a.sync != nil {
+		_, _ = a.sync.Sync()
+	}
+	return res, nil
+}
+
+func scanIssueEPUBs(dir string) map[string]string {
+	out := map[string]string{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if strings.ToLower(filepath.Ext(e.Name())) != ".epub" {
+			continue
+		}
+		m := capTagRe.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		norm := normalizeNum(m[1])
+		if _, exists := out[norm]; !exists {
+			out[norm] = filepath.Join(dir, e.Name())
+		}
+	}
+	return out
+}
+
+func toSet(items []string) map[string]bool {
+	s := make(map[string]bool, len(items))
+	for _, it := range items {
+		s[it] = true
+	}
+	return s
+}
