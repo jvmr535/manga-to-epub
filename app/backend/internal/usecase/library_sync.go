@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"manga-to-epub/internal/domain"
+	"manga-to-epub/internal/infra/epub"
 )
 
 // LibraryIndexStore persists the scanned EPUB/PDF inventory in SQLite.
@@ -75,8 +76,8 @@ func (s *LibrarySync) Sync() (domain.LibrarySyncSummary, error) {
 			volDir := filepath.Join(workPath, "Volumes")
 			issDir := filepath.Join(workPath, "Issues")
 
-			epubVols, pdfVols := scanBookTags(volDir, volTagRe)
-			epubIssues, pdfIssues := scanBookTags(issDir, capTagRe)
+			epubVols, pdfVols, volChapters := scanBookTags(volDir, volTagRe, true)
+			epubIssues, pdfIssues, _ := scanBookTags(issDir, capTagRe, false)
 			vols := mergeSortedNums(epubVols, pdfVols)
 			issues := mergeSortedNums(epubIssues, pdfIssues)
 			if len(vols) == 0 && len(issues) == 0 {
@@ -92,20 +93,22 @@ func (s *LibrarySync) Sync() (domain.LibrarySyncSummary, error) {
 				existing.Volumes = mergeSortedNums(existing.EpubVolumes, existing.PdfVolumes)
 				existing.Issues = mergeSortedNums(existing.EpubIssues, existing.PdfIssues)
 				existing.Formats = detectFormats(existing.EpubVolumes, existing.EpubIssues, existing.PdfVolumes, existing.PdfIssues)
+				existing.VolumeChapters = mergeVolumeChapters(existing.VolumeChapters, volChapters)
 				byKey[key] = existing
 			} else {
 				byKey[key] = domain.LibraryIndexEntry{
-					WorkKey:     key,
-					WorkName:    workName,
-					Author:      authorName,
-					Volumes:     vols,
-					Issues:      issues,
-					Formats:     detectFormats(epubVols, epubIssues, pdfVols, pdfIssues),
-					EpubVolumes: epubVols,
-					PdfVolumes:  pdfVols,
-					EpubIssues:  epubIssues,
-					PdfIssues:   pdfIssues,
-					SyncedAt:    now,
+					WorkKey:        key,
+					WorkName:       workName,
+					Author:         authorName,
+					Volumes:        vols,
+					Issues:         issues,
+					Formats:        detectFormats(epubVols, epubIssues, pdfVols, pdfIssues),
+					EpubVolumes:    epubVols,
+					PdfVolumes:     pdfVols,
+					EpubIssues:     epubIssues,
+					PdfIssues:      pdfIssues,
+					VolumeChapters: volChapters,
+					SyncedAt:       now,
 				}
 			}
 		}
@@ -136,13 +139,14 @@ func (s *LibrarySync) List() ([]domain.LibraryIndexEntry, error) {
 // Status reads ONLY from the SQLite index (no filesystem access on page load).
 func (s *LibrarySync) Status(titles ...string) (domain.LibraryWorkStatus, error) {
 	empty := domain.LibraryWorkStatus{
-		Volumes:     []string{},
-		Issues:      []string{},
-		Formats:     []string{},
-		EpubVolumes: []string{},
-		PdfVolumes:  []string{},
-		EpubIssues:  []string{},
-		PdfIssues:   []string{},
+		Volumes:        []string{},
+		Issues:         []string{},
+		Formats:        []string{},
+		EpubVolumes:    []string{},
+		PdfVolumes:     []string{},
+		EpubIssues:     []string{},
+		PdfIssues:      []string{},
+		VolumeChapters: map[string][]string{},
 	}
 	keys := make([]string, 0, len(titles))
 	for _, t := range titles {
@@ -157,25 +161,31 @@ func (s *LibrarySync) Status(titles ...string) (domain.LibraryWorkStatus, error)
 	if !ok {
 		return empty, nil
 	}
+	volChaps := entry.VolumeChapters
+	if volChaps == nil {
+		volChaps = map[string][]string{}
+	}
 	return domain.LibraryWorkStatus{
-		Found:       true,
-		Author:      entry.Author,
-		WorkName:    entry.WorkName,
-		Volumes:     entry.Volumes,
-		Issues:      entry.Issues,
-		Formats:     entry.Formats,
-		EpubVolumes: entry.EpubVolumes,
-		PdfVolumes:  entry.PdfVolumes,
-		EpubIssues:  entry.EpubIssues,
-		PdfIssues:   entry.PdfIssues,
-		SyncedAt:    entry.SyncedAt,
+		Found:          true,
+		Author:         entry.Author,
+		WorkName:       entry.WorkName,
+		Volumes:        entry.Volumes,
+		Issues:         entry.Issues,
+		Formats:        entry.Formats,
+		EpubVolumes:    entry.EpubVolumes,
+		PdfVolumes:     entry.PdfVolumes,
+		EpubIssues:     entry.EpubIssues,
+		PdfIssues:      entry.PdfIssues,
+		VolumeChapters: volChaps,
+		SyncedAt:       entry.SyncedAt,
 	}, nil
 }
 
-func scanBookTags(dir string, re *regexp.Regexp) (epubNums, pdfNums []string) {
+func scanBookTags(dir string, re *regexp.Regexp, readTOC bool) (epubNums, pdfNums []string, volChapters map[string][]string) {
+	volChapters = map[string][]string{}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return []string{}, []string{}
+		return []string{}, []string{}, volChapters
 	}
 	seenEpub := map[string]bool{}
 	seenPDF := map[string]bool{}
@@ -192,9 +202,16 @@ func scanBookTags(dir string, re *regexp.Regexp) (epubNums, pdfNums []string) {
 			continue
 		}
 		norm := normalizeNum(m[1])
-		if ext == ".epub" && !seenEpub[norm] {
-			seenEpub[norm] = true
-			epubNums = append(epubNums, norm)
+		if ext == ".epub" {
+			if !seenEpub[norm] {
+				seenEpub[norm] = true
+				epubNums = append(epubNums, norm)
+			}
+			if readTOC {
+				if chs, err := epub.ReadChapters(filepath.Join(dir, e.Name())); err == nil && len(chs) > 0 {
+					volChapters[norm] = chs
+				}
+			}
 		} else if ext == ".pdf" && !seenPDF[norm] {
 			seenPDF[norm] = true
 			pdfNums = append(pdfNums, norm)
@@ -208,7 +225,24 @@ func scanBookTags(dir string, re *regexp.Regexp) (epubNums, pdfNums []string) {
 	if pdfNums == nil {
 		pdfNums = []string{}
 	}
-	return epubNums, pdfNums
+	return epubNums, pdfNums, volChapters
+}
+
+func mergeVolumeChapters(a, b map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range a {
+		if len(v) > 0 {
+			out[k] = v
+		}
+	}
+	for k, v := range b {
+		if len(v) > 0 {
+			if _, ok := out[k]; !ok {
+				out[k] = v
+			}
+		}
+	}
+	return out
 }
 
 func detectFormats(epubVols, epubIssues, pdfVols, pdfIssues []string) []string {

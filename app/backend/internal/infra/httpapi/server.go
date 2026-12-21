@@ -1141,8 +1141,9 @@ func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
 			Formats:     []string{},
 			EpubVolumes: []string{},
 			PdfVolumes:  []string{},
-			EpubIssues:  []string{},
-			PdfIssues:   []string{},
+			EpubIssues:     []string{},
+			PdfIssues:      []string{},
+			VolumeChapters: map[string][]string{},
 		})
 		return
 	}

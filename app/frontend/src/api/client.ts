@@ -89,6 +89,7 @@ export interface LibraryIndexEntry {
   pdfVolumes: string[]
   epubIssues: string[]
   pdfIssues: string[]
+  volumeChapters?: Record<string, string[]>
   syncedAt: string
 }
 
@@ -103,6 +104,7 @@ export interface LibraryWorkStatus {
   pdfVolumes: string[]
   epubIssues: string[]
   pdfIssues: string[]
+  volumeChapters?: Record<string, string[]>
   syncedAt?: string
 }
 

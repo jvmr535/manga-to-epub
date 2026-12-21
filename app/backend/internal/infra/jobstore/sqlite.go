@@ -85,6 +85,7 @@ func Open(path string) (*Store, error) {
 		`ALTER TABLE library_index ADD COLUMN pdf_volumes TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE library_index ADD COLUMN epub_issues TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE library_index ADD COLUMN pdf_issues TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE library_index ADD COLUMN volume_chapters TEXT NOT NULL DEFAULT '{}'`,
 	} {
 		if _, err := db.Exec(col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			_ = db.Close()
