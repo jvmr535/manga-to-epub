@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // PageSaver persists a single chapter page to storage.
@@ -17,9 +17,8 @@ type PageSaver interface {
 	SavePage(manga, volume, chapter, name string, data []byte) error
 }
 
-// JobRepo persists jobs (the history) and the active block window so both
-// survive restarting the app. All methods are optional in tests (nil repo =
-// in-memory only).
+// JobRepo persists jobs (the history) so they survive restarting the app.
+// All methods are optional in tests (nil repo = in-memory only).
 type JobRepo interface {
 	SaveJob(job domain.Job) error
 	DeleteJob(id string) error
@@ -42,6 +41,7 @@ type DownloadRequest struct {
 	Volumes       []VolumeReq
 	EpubMode      domain.EpubMode
 	EpubDirection domain.EpubDirection
+	ExportFormat  domain.ExportFormat
 	Metadata      *domain.Manga
 }
 
@@ -51,7 +51,6 @@ type Downloader struct {
 	store PageSaver
 	bus   *EventBus
 
-	gate      *domain.RateGate     // nil = sem gate de rate-limit
 	repo      JobRepo              // nil = histórico só em memória
 	epubGen   *EpubGenerator       // nil = sem geração automática de EPUB
 	now       func() time.Time     // injetável para testes
@@ -72,11 +71,6 @@ type Downloader struct {
 
 // Option configura um Downloader na construção.
 type Option func(*Downloader)
-
-// WithGate liga o Downloader a um RateGate: novas tentativas são barradas
-// enquanto o bloqueio temporário estiver ativo, e um BlockedError vindo do
-// source tripa a gate.
-func WithGate(g *domain.RateGate) Option { return func(d *Downloader) { d.gate = g } }
 
 // WithRepo liga o Downloader a um repositório persistente (histórico).
 func WithRepo(r JobRepo) Option { return func(d *Downloader) { d.repo = r } }
@@ -124,7 +118,7 @@ func WithChapterDelay(base time.Duration) Option {
 	}
 }
 
-// NewDownloader builds a Downloader. Extra behaviour (gate, persistence,
+// NewDownloader builds a Downloader. Extra behaviour (persistence,
 // throttle) é ligada via Option.
 func NewDownloader(reg SourceRegistry, store PageSaver, bus *EventBus, opts ...Option) *Downloader {
 	d := &Downloader{
@@ -237,12 +231,6 @@ func (d *Downloader) Enqueue(req DownloadRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// barra a fila se o site nos bloqueou temporariamente
-	if d.gate != nil {
-		if be := d.gate.Blocked(d.now()); be != nil {
-			return "", be
-		}
-	}
 	d.mu.Lock()
 	d.seq++
 	id := "job-" + strconv.Itoa(d.seq)
@@ -262,6 +250,7 @@ func (d *Downloader) Enqueue(req DownloadRequest) (string, error) {
 		CreatedAt:     d.now(),
 		EpubMode:      req.EpubMode,
 		EpubDirection: req.EpubDirection,
+		ExportFormat:  domain.NormalizeExportFormat(req.ExportFormat),
 		Metadata:      req.Metadata,
 	}
 	d.jobs[id] = job
@@ -302,12 +291,6 @@ func (d *Downloader) Retry(id string, f RetryFilter) (string, error) {
 	src, err := d.reg.Get(j.Source)
 	if err != nil {
 		return "", err
-	}
-	// barra o retry se o site nos bloqueou temporariamente
-	if d.gate != nil {
-		if be := d.gate.Blocked(d.now()); be != nil {
-			return "", be
-		}
 	}
 	d.mu.Lock()
 	job, ok := d.jobs[id]
@@ -445,9 +428,6 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 				d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
 					ChapterNumber: job.Tasks[i].Chapter.Number})
 				return true
-			}
-			if d.gate != nil {
-				d.gate.Record(err)
 			}
 			wait := retryDelayFor(err)
 			if attempt < maxChapterRetries && ctx.Err() == nil {
@@ -595,8 +575,9 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 	if dir != domain.EpubDirectionRTL {
 		dir = domain.EpubDirectionLTR
 	}
+	format := domain.NormalizeExportFormat(j.ExportFormat)
 	// If the job downloaded specific volumes, only export those volumes so
-	// downloading Vol 2 doesn't unnecessarily rebuild Vol 1's EPUB.
+	// downloading Vol 2 doesn't unnecessarily rebuild Vol 1's EPUB/PDF.
 	seenVol := map[string]bool{}
 	var vols []string
 	hasLoose := false
@@ -619,6 +600,7 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 			res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
 				Mode:      mode,
 				Direction: dir,
+				Format:    format,
 				Volume:    volFolder,
 			}, j.Metadata)
 			if err != nil {
@@ -626,7 +608,7 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 				continue
 			}
 			allFiles = append(allFiles, res.Files...)
-			// EPUB gerado com sucesso: apaga a pasta temporária de imagens deste volume.
+			// Arquivo(s) gerado(s) com sucesso: apaga a pasta temporária de imagens deste volume.
 			d.epubGen.CleanupTempVolume(j.Title, volFolder)
 		}
 	}
@@ -634,12 +616,13 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 		res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
 			Mode:      mode,
 			Direction: dir,
+			Format:    format,
 		}, j.Metadata)
 		if err != nil {
 			lastErr = err
 		} else {
 			allFiles = append(allFiles, res.Files...)
-			// EPUB gerado com sucesso: apaga as pastas temporárias dos capítulos soltos.
+			// Arquivo(s) gerado(s) com sucesso: apaga as pastas temporárias dos capítulos soltos.
 			d.epubGen.CleanupTempLoose(j.Title)
 		}
 	}
@@ -649,16 +632,23 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 			job.EpubFiles = allFiles
 		}
 		d.mu.Unlock()
+		formatLabel := "EPUB"
+		switch format {
+		case domain.ExportFormatPDF:
+			formatLabel = "PDF"
+		case domain.ExportFormatBoth:
+			formatLabel = "EPUB + PDF"
+		}
 		d.bus.Publish(domain.Event{
 			Type:    domain.EventEpubDone,
 			JobID:   jobID,
-			Message: fmt.Sprintf("%d EPUB(s) gerado(s)", len(allFiles)),
+			Message: fmt.Sprintf("%d arquivo(s) %s gerado(s)", len(allFiles), formatLabel),
 		})
 	} else if lastErr != nil {
 		d.bus.Publish(domain.Event{
 			Type:    domain.EventError,
 			JobID:   jobID,
-			Message: "EPUB: " + lastErr.Error(),
+			Message: "Exportação: " + lastErr.Error(),
 		})
 	}
 }

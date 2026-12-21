@@ -1,6 +1,13 @@
 import { useState } from 'react'
 import { BookOpen, CheckCircle2, Loader2, X } from 'lucide-react'
-import type { EpubDirection, EpubMode, EpubResult } from '~/api/client'
+import type {
+  EpubDirection,
+  EpubMode,
+  EpubResult,
+  ExportFormat,
+} from '~/api/client'
+import { ExportFormatSelector } from '~/components/ExportFormatSelector'
+import { formatLabel, useExportFormat } from '~/lib/exportFormatStore'
 
 interface EpubExportModalProps {
   title: string
@@ -9,6 +16,7 @@ interface EpubExportModalProps {
   onExport: (opts: {
     mode: EpubMode
     direction: EpubDirection
+    format: ExportFormat
   }) => Promise<EpubResult>
   onClose: () => void
 }
@@ -21,16 +29,20 @@ export function EpubExportModal({
 }: EpubExportModalProps) {
   const mode: EpubMode = volumeCount === 0 ? 'chapter' : 'volume'
   const direction: EpubDirection = 'ltr'
+  const storedFormat = useExportFormat()
+  const [format, setFormat] = useState<ExportFormat>(storedFormat)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<EpubResult | null>(null)
+
+  const label = formatLabel(format)
 
   async function handleGenerate() {
     setLoading(true)
     setError(null)
     setResult(null)
     try {
-      const res = await onExport({ mode, direction })
+      const res = await onExport({ mode, direction, format })
       setResult(res)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -44,7 +56,7 @@ export function EpubExportModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label={`Exportar EPUB — ${title}`}
+      aria-label={`Exportar ${label} — ${title}`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) onClose()
       }}
@@ -60,7 +72,7 @@ export function EpubExportModal({
                 aria-hidden="true"
               />
               <h2 className="text-base font-semibold text-neutral-100">
-                Gerar EPUB
+                Exportar {label}
               </h2>
             </div>
             <p className="mt-1 truncate text-xs text-neutral-500" title={title}>
@@ -78,11 +90,19 @@ export function EpubExportModal({
           </button>
         </div>
 
+        {/* Seletor de formato */}
+        <div className="space-y-2">
+          <p className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
+            Formato de saída
+          </p>
+          <ExportFormatSelector value={format} onChange={setFormat} />
+        </div>
+
         {/* Resumo fixo */}
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-2.5 text-xs text-neutral-400">
           {mode === 'volume'
-            ? 'Gera 1 arquivo EPUB por volume (leitura esquerda → direita).'
-            : 'Gera 1 arquivo EPUB por capítulo (leitura esquerda → direita).'}
+            ? `Gera 1 arquivo ${label} por volume (leitura esquerda → direita).`
+            : `Gera 1 arquivo ${label} por capítulo (leitura esquerda → direita).`}
         </div>
 
         {/* Erro */}
@@ -98,7 +118,8 @@ export function EpubExportModal({
             <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
               <CheckCircle2 size={14} aria-hidden="true" />
               {result.count}{' '}
-              {result.count === 1 ? 'EPUB gerado' : 'EPUBs gerados'} com sucesso!
+              {result.count === 1 ? 'arquivo gerado' : 'arquivos gerados'} com
+              sucesso!
             </div>
             <p
               className="truncate font-mono text-[10px] text-emerald-200/70"
@@ -135,7 +156,11 @@ export function EpubExportModal({
             {loading && (
               <Loader2 size={13} className="animate-spin" aria-hidden="true" />
             )}
-            {loading ? 'Gerando EPUB…' : result ? 'Gerar novamente' : 'Gerar EPUB'}
+            {loading
+              ? `Gerando ${label}…`
+              : result
+                ? 'Gerar novamente'
+                : `Gerar ${label}`}
           </button>
         </div>
       </div>

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"os"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // DirStore is the storage root the settings can read and change.

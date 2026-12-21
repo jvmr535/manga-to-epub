@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"meumanga/internal/domain"
-	"meumanga/internal/infra/imageconv"
+	"manga-to-epub/internal/domain"
+	"manga-to-epub/internal/infra/imageconv"
 )
 
 // Store persists chapter pages under a root directory as ordered image files.

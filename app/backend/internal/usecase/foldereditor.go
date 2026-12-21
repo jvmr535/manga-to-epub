@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // FolderEditor edita uma pasta de mangá em QUALQUER lugar do disco: o usuário

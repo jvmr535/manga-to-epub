@@ -31,7 +31,7 @@ O endpoint permite apenas os hosts `comickz.co.uk` / `*.comickz.co.uk` e `comick
 
 Nunca salve tokens no código ou no repositório. Configure o token localmente por uma das duas opções:
 
-1. **Pela interface:** na página inicial, selecione **ComickZ** e clique em **Configurar token** (salvo apenas no SQLite local em `~/.meumanga/meumanga.db`).
+1. **Pela interface:** na página inicial, selecione **ComickZ** e clique em **Configurar token** (salvo apenas no SQLite local em `~/.manga-to-epub/manga-to-epub.db`).
 2. **Por variável de ambiente:** `MM_COMICKZ_TOKEN="<seu-jwt>"`.
 
 A rota `GET /api/settings` retorna apenas `comickzTokenConfigured: boolean`, sem expor o valor do token.

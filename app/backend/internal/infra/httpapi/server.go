@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"meumanga/internal/domain"
-	"meumanga/internal/infra/imageconv"
-	"meumanga/internal/usecase"
+	"manga-to-epub/internal/domain"
+	"manga-to-epub/internal/infra/imageconv"
+	"manga-to-epub/internal/usecase"
 )
 
 // Deps holds everything the HTTP layer serves.
@@ -24,12 +23,7 @@ type Deps struct {
 	Downloads *usecase.Downloader
 	Settings  *usecase.Settings
 	Events    *usecase.EventBus
-	Session   domain.SessionProvider
 	Host      string
-	// Gate expõe o bloqueio temporário do site (rate-limit) para o /health.
-	Gate *domain.RateGate
-	// Probe faz uma requisição real leve para checar se a sessão passa o Cloudflare.
-	Probe func(ctx context.Context) bool
 	// Quit encerra o programa (backend + frontend), liberando as portas.
 	Quit func()
 	// Files acessa as páginas já baixadas (preview / apagar).
@@ -797,32 +791,8 @@ func (s *Server) quit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok",
-		"source": "mangadex",
-		"session": map[string]any{
-			"valid":  true,
-			"source": s.deps.Host,
-			"detail": "MangaDex API pública ativa",
-		},
-		"block": nil,
+		"host":   s.deps.Host,
 	})
-}
-
-// blockStatus descreve o bloqueio temporário ativo (rate-limit do site), ou nil.
-// É distinto da sessão Cloudflare: aqui não há desafio a resolver, só esperar.
-func (s *Server) blockStatus() any {
-	if s.deps.Gate == nil {
-		return nil
-	}
-	be := s.deps.Gate.Blocked(time.Now())
-	if be == nil {
-		return nil
-	}
-	return map[string]any{
-		"active":  true,
-		"until":   be.Until.Format(time.RFC3339),
-		"rawTime": be.RawTime,
-		"message": be.Error(),
-	}
 }
 
 func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
@@ -935,6 +905,7 @@ type enqueueReq struct {
 	Volumes       []volumeDTO          `json:"volumes"`
 	EpubMode      domain.EpubMode      `json:"epubMode"`
 	EpubDirection domain.EpubDirection `json:"epubDirection"`
+	ExportFormat  domain.ExportFormat  `json:"exportFormat"`
 	Metadata      *domain.Manga        `json:"metadata"`
 }
 
@@ -944,13 +915,18 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	// Sempre gera EPUB: por volume quando há volumes, por capítulo caso contrário.
+	// Sempre gera arquivo (EPUB, PDF ou ambos): por volume quando há volumes, por capítulo caso contrário.
 	// Direção de leitura é sempre esquerda → direita (LTR).
 	epubMode := domain.EpubModeChapter
 	if len(req.Volumes) > 0 {
 		epubMode = domain.EpubModeVolume
 	}
 	epubDir := domain.EpubDirectionLTR
+	exportFormat := req.ExportFormat
+	if exportFormat == "" && s.deps.Settings != nil {
+		exportFormat = s.deps.Settings.EpubSettings().Format
+	}
+	exportFormat = domain.NormalizeExportFormat(exportFormat)
 	dr := usecase.DownloadRequest{
 		Source:        req.Source,
 		Slug:          req.Slug,
@@ -958,6 +934,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		Order:         req.Order,
 		EpubMode:      epubMode,
 		EpubDirection: epubDir,
+		ExportFormat:  exportFormat,
 		Metadata:      req.Metadata,
 	}
 
@@ -1093,11 +1070,12 @@ type epubExportReq struct {
 	Path      string               `json:"path"`
 	Mode      domain.EpubMode      `json:"mode"`
 	Direction domain.EpubDirection `json:"direction"`
+	Format    domain.ExportFormat  `json:"format"`
 	Volume    string               `json:"volume"`
 	Chapter   string               `json:"chapter"`
 }
 
-// exportJobEpub gera EPUB(s) para a obra de um job já baixado.
+// exportJobEpub gera EPUB e/ou PDF para a obra de um job já baixado.
 func (s *Server) exportJobEpub(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Epub == nil {
 		writeError(w, http.StatusNotImplemented, "epub generator unavailable")
@@ -1115,6 +1093,7 @@ func (s *Server) exportJobEpub(w http.ResponseWriter, r *http.Request) {
 	res, err := s.deps.Epub.ExportJob(r.PathValue("id"), domain.EpubExportOptions{
 		Mode:      mode,
 		Direction: domain.EpubDirectionLTR,
+		Format:    domain.NormalizeExportFormat(req.Format),
 		Volume:    req.Volume,
 		Chapter:   req.Chapter,
 	})
@@ -1156,7 +1135,15 @@ func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
 // libraryStatus returns the synced volumes/issues for a work from SQLite only.
 func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
 	if s.deps.LibrarySync == nil {
-		writeJSON(w, http.StatusOK, domain.LibraryWorkStatus{Volumes: []string{}, Issues: []string{}})
+		writeJSON(w, http.StatusOK, domain.LibraryWorkStatus{
+			Volumes:     []string{},
+			Issues:      []string{},
+			Formats:     []string{},
+			EpubVolumes: []string{},
+			PdfVolumes:  []string{},
+			EpubIssues:  []string{},
+			PdfIssues:   []string{},
+		})
 		return
 	}
 	q := r.URL.Query()
@@ -1186,6 +1173,7 @@ func (s *Server) exportFolderEpub(w http.ResponseWriter, r *http.Request) {
 	res, err := s.deps.Epub.ExportFolder(req.Path, domain.EpubExportOptions{
 		Mode:      mode,
 		Direction: domain.EpubDirectionLTR,
+		Format:    domain.NormalizeExportFormat(req.Format),
 		Volume:    req.Volume,
 		Chapter:   req.Chapter,
 	})
@@ -1287,11 +1275,6 @@ func (s *Server) pickFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeUseErr(w http.ResponseWriter, err error) {
-	// bloqueio temporário do site (atividade incomum): 503, distinto do 424 do CF
-	if _, ok := domain.AsBlocked(err); ok {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
-		return
-	}
 	switch {
 	case errors.Is(err, domain.ErrSourceNotFound),
 		errors.Is(err, domain.ErrJobNotFound),
@@ -1305,8 +1288,6 @@ func writeUseErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrBadOrder):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, domain.ErrNoSession):
-		writeError(w, http.StatusFailedDependency, err.Error())
 	default:
 		writeError(w, http.StatusBadGateway, err.Error())
 	}

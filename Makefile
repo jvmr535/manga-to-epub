@@ -1,4 +1,4 @@
-# Meu Mangá — orquestração de dev.
+# Mangá to EPUB — orquestração de dev.
 # Backend Go em :8080, frontend TanStack em :3000.
 
 BACKEND_DIR := app/backend
@@ -21,7 +21,7 @@ help: ## Lista os comandos disponíveis
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
 .PHONY: tools
-tools: ## Garante go (versão do go.mod), node, bun e libs do Chromium (macOS/Linux)
+tools: ## Garante go (versão do go.mod), node e bun (macOS/Linux)
 	@bash scripts/install-tools.sh
 
 .PHONY: deps
@@ -103,9 +103,9 @@ test: test-go ## Roda todos os testes com cobertura
 .PHONY: test-go
 test-go: ## Testa o backend e exige cobertura >= 90% (pacotes puros; IO shells excluídos)
 	@cd $(BACKEND_DIR) && $(GO) test ./... -coverprofile=coverage.out -covermode=atomic
-	@# Filtra pacotes que precisam de browser/OS real (outro dev os cobre via integration tags)
+	@# Filtra pacotes de IO que dependem de OS/SQLite real
 	@cd $(BACKEND_DIR) && \
-		grep -v -E 'meumanga/(cmd/|internal/infra/(browser|dialog|httpclient|jobstore)/|internal/adapter/sakura/sakura\.go)' \
+		grep -v -E 'manga-to-epub/(cmd/|internal/infra/(dialog|jobstore)/)' \
 		coverage.out > coverage-pure.out; \
 		total=$$($(GO) tool cover -func=coverage-pure.out | awk '/^total:/ {print substr($$3, 1, length($$3)-1)}'); \
 		echo "cobertura total (pacotes puros): $$total%"; \

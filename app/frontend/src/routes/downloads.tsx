@@ -16,7 +16,6 @@ import {
   FolderOpen,
   FolderSearch,
   HardDrive,
-  Hourglass,
   Layers,
   Loader2,
   RotateCcw,
@@ -32,11 +31,11 @@ import {
 } from 'lucide-react'
 import {
   api,
-  NoSessionError,
   type ChapterTask,
   type DownloadRequest,
   type EpubDirection,
   type EpubMode,
+  type ExportFormat,
   type JobStatus,
   type JobSummary,
   type MangaTree,
@@ -50,13 +49,20 @@ import {
 } from '~/components/ActiveDownloadIndicator'
 import { ConfirmDialog } from '~/components/ConfirmDialog'
 import { EpubExportModal } from '~/components/EpubExportModal'
+import {
+  ExportFormatSelector,
+  FormatBadges,
+} from '~/components/ExportFormatSelector'
 import { PageGallery } from '~/components/PageGallery'
 import { SortMenu } from '~/components/SortMenu'
 import { Dropdown } from '~/components/Dropdown'
 import { VolumeEditor } from '~/components/VolumeEditor'
-import { useSessionContext } from '~/context/session'
 import { useAsync } from '~/hooks/useAsync'
 import { useIncremental } from '~/hooks/useIncremental'
+import {
+  setExportFormat,
+  useExportFormat,
+} from '~/lib/exportFormatStore'
 import {
   takePendingDownload,
   type PendingDownload,
@@ -124,8 +130,6 @@ export const Route = createFileRoute('/downloads')({
 })
 
 function DownloadsPage() {
-  const { refresh: refreshSession } = useSessionContext()
-
   const [listTick, setListTick] = useState(0)
   const [progressMap, setProgressMap] = useState<LiveProgress>({})
   // Capítulo atual sendo baixado por job (para exibir no card mesmo fechado).
@@ -137,7 +141,7 @@ function DownloadsPage() {
     jobId: string
     message: string
   } | null>(null)
-  // Erros recentes recebidos via SSE (capítulos falhos, captcha, EPUB, etc.).
+  // Erros recentes recebidos via SSE (capítulos falhos, EPUB, etc.).
   const [liveErrors, setLiveErrors] = useState<LiveError[]>([])
   const [filter, setFilter] = useState<FilterMode>('all')
   // Popup de confirmação da própria interface (substitui window.confirm).
@@ -158,6 +162,8 @@ function DownloadsPage() {
   // Formato do nome dos volumes — mesmo store da aba de montagem (persistido no
   // SQLite). Mexer aqui reflete lá e vice-versa; prevalece a última escolha.
   const nameFormat = useVolumeFormat()
+  // Formato de exportação compartilhado ('epub' | 'pdf' | 'both').
+  const exportFormat = useExportFormat()
   // Preferência de geração automática de EPUB para downloads de volumes pendentes.
   // Estado de carregamento ao enviar para download
 
@@ -166,6 +172,9 @@ function DownloadsPage() {
   useEffect(() => {
     const p = takePendingDownload()
     if (!p || p.volumes.length === 0) return
+    if (p.exportFormat) {
+      setExportFormat(p.exportFormat)
+    }
     void loadVolumeFormat().then((fmt) => {
       setPending({
         ...p,
@@ -245,12 +254,6 @@ function DownloadsPage() {
     }
   })
 
-  const isSessionError = rawError instanceof NoSessionError
-
-  useEffect(() => {
-    if (isSessionError) refreshSession()
-  }, [isSessionError, refreshSession])
-
   const list = data ?? []
 
   // Job já existente do mangá pendente (qualquer sessão): usado para ler a pasta
@@ -317,20 +320,51 @@ function DownloadsPage() {
     return out
   }, [activeJobIds.join(','), listTick])
 
+  // Formatos disponíveis no disco por volume (ex.: ['epub'], ['pdf'], ['epub', 'pdf']).
+  const volumeFormats = useMemo(() => {
+    const m: Record<string, ExportFormat[]> = {}
+    if (!pending || !pendingLibStatus?.found) return m
+    const epubSet = new Set(pendingLibStatus.epubVolumes ?? [])
+    const pdfSet = new Set(pendingLibStatus.pdfVolumes ?? [])
+    for (const v of pending.volumes) {
+      const num = volumeNumber(v.name)
+      if (num == null) continue
+      const key = String(num)
+      const fmts: ExportFormat[] = []
+      if (epubSet.has(key)) fmts.push('epub')
+      if (pdfSet.has(key)) fmts.push('pdf')
+      if (fmts.length > 0) m[v.name] = fmts
+    }
+    return m
+  }, [pending, pendingLibStatus])
+
   // Status de cada volume pendente. Se a obra já está sincronizada no SQLite
-  // (a verdade real de <Autor>/<Obra>/Volumes/*.epub), o índice SQLite manda —
-  // evitando que pastas temporárias de imagem antigas marquem volumes faltantes
-  // como "baixados". Sem sync ainda, usa diskCovers como fallback.
+  // (a verdade real de <Autor>/<Obra>/Volumes/*.{epub,pdf}), o índice SQLite
+  // manda e considera o formato selecionado pelo usuário.
   const volumeStatuses = useMemo(() => {
     const m: Record<string, VolumeDlStatus> = {}
     const hasSynced = Boolean(pendingLibStatus?.found)
-    const indexedVols = new Set(pendingLibStatus?.volumes ?? [])
+    const epubSet = new Set(pendingLibStatus?.epubVolumes ?? [])
+    const pdfSet = new Set(pendingLibStatus?.pdfVolumes ?? [])
+    const allSet = new Set(pendingLibStatus?.volumes ?? [])
     for (const v of pending?.volumes ?? []) {
       const num = volumeNumber(v.name)
       if (num == null) continue
-      const isDone = hasSynced
-        ? indexedVols.has(String(num))
-        : Boolean(diskCovers[num])
+      const key = String(num)
+      let isDone = false
+      if (hasSynced) {
+        if (exportFormat === 'epub') {
+          isDone = epubSet.has(key)
+        } else if (exportFormat === 'pdf') {
+          isDone = pdfSet.has(key)
+        } else if (exportFormat === 'both') {
+          isDone = epubSet.has(key) && pdfSet.has(key)
+        } else {
+          isDone = allSet.has(key)
+        }
+      } else {
+        isDone = Boolean(diskCovers[num])
+      }
       if (isDone) {
         m[v.name] = 'done'
       }
@@ -361,13 +395,21 @@ function DownloadsPage() {
       }
     }
     return m
-  }, [volumeJobs, volumeJobDetails, list, pending, diskCovers, pendingLibStatus])
+  }, [
+    volumeJobs,
+    volumeJobDetails,
+    list,
+    pending,
+    diskCovers,
+    pendingLibStatus,
+    exportFormat,
+  ])
 
   async function cancel(id: string) {
     try {
       await api.cancelJob(id)
-    } catch (err) {
-      if (err instanceof NoSessionError) refreshSession()
+    } catch {
+      // ignora erro de rede; reload abaixo atualiza o estado real
     }
     setListTick((t) => t + 1)
   }
@@ -378,8 +420,8 @@ function DownloadsPage() {
   async function retry(id: string, opts?: RetryOpts) {
     try {
       await api.retryJob(id, opts)
-    } catch (err) {
-      if (err instanceof NoSessionError) refreshSession()
+    } catch {
+      // ignora erro de rede; reload abaixo atualiza o estado real
     }
     setListTick((t) => t + 1)
   }
@@ -408,7 +450,6 @@ function DownloadsPage() {
     })
   }
 
-  const failedJobs = list.filter((j) => j.status === 'failed')
   // downloads finalizados mas incompletos (faltam capítulos para refazer)
   const incompleteJobs = list.filter(
     (j) =>
@@ -460,6 +501,7 @@ function DownloadsPage() {
       volumes: vols,
       epubMode: 'volume',
       epubDirection: 'ltr',
+      exportFormat,
       metadata: pending.metadata,
     }
     try {
@@ -472,7 +514,6 @@ function DownloadsPage() {
         return next
       })
     } catch (err) {
-      if (err instanceof NoSessionError) refreshSession()
       const msg = err instanceof Error ? err.message : String(err)
       setLiveErrors((prev) => [
         {
@@ -515,16 +556,9 @@ function DownloadsPage() {
       <DownloadFolderSection onSynced={() => setSyncRev((r) => r + 1)} />
 
       {error ? (
-        isSessionError ? (
-          <div className="rounded-xl border border-amber-800/40 bg-amber-950/30 px-4 py-3 font-mono text-sm text-amber-300">
-            Sessão Cloudflare inválida - resolva o desafio no Navegador (veja o
-            aviso acima).
-          </div>
-        ) : (
-          <div className="rounded-xl border border-red-900/40 bg-red-950/30 px-4 py-3 font-mono text-sm text-red-400">
-            {error}
-          </div>
-        )
+        <div className="rounded-xl border border-red-900/40 bg-red-950/30 px-4 py-3 font-mono text-sm text-red-400">
+          {error}
+        </div>
       ) : list.length === 0 ? (
         <EmptyState />
       ) : (
@@ -560,16 +594,6 @@ function DownloadsPage() {
           {incompleteJobs.length > 0 && (
             <IncompleteNotice count={incompleteJobs.length} />
           )}
-
-          {/* Alertas de captcha do leitor */}
-          {failedJobs.map((job) => (
-            <CaptchaJobAlert
-              key={`captcha-${job.jobId}`}
-              jobId={job.jobId}
-              title={job.title}
-              listTick={listTick}
-            />
-          ))}
 
           {/* Lista de mangás (cada um agrupa seus volumes) - scroll interno;
               no desktop preenche a coluna, no mobile mantém o teto de 60vh. */}
@@ -644,6 +668,9 @@ function DownloadsPage() {
                   pending={pending}
                   busy={staging}
                   statuses={volumeStatuses}
+                  volumeFormats={volumeFormats}
+                  exportFormat={exportFormat}
+                  onChangeExportFormat={setExportFormat}
                   diskCovers={diskCovers}
                   editor={pendingEditor}
                   nameFormat={nameFormat}
@@ -718,6 +745,9 @@ function PendingVolumesPanel({
   pending,
   busy,
   statuses,
+  volumeFormats,
+  exportFormat,
+  onChangeExportFormat,
   diskCovers,
   editor,
   nameFormat,
@@ -730,6 +760,9 @@ function PendingVolumesPanel({
   pending: PendingDownload
   busy: boolean
   statuses: Record<string, VolumeDlStatus>
+  volumeFormats: Record<string, ExportFormat[]>
+  exportFormat: ExportFormat
+  onChangeExportFormat: (fmt: ExportFormat) => void
   // Número do volume → capa real no disco (para volumes já baixados).
   diskCovers: Record<number, string>
   // Adaptador (só-leitura) para o preview de um volume baixado. null = sem job.
@@ -869,21 +902,28 @@ function PendingVolumesPanel({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-neutral-300">
-        <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-neutral-200">
-          <input
-            type="checkbox"
-            checked={allSelected}
-            onChange={toggleAllSelection}
-            disabled={selectableVolumes.length === 0 || busy}
-            className="h-4 w-4 cursor-pointer rounded border-white/25 bg-neutral-900 accent-[#e0483e] disabled:cursor-not-allowed disabled:opacity-40"
-          />
-          <span>
-            Selecionar todos{' '}
-            <span className="font-mono text-[11px] text-neutral-500">
-              ({selectedVols.size}/{selectableVolumes.length})
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-neutral-200">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              onChange={toggleAllSelection}
+              disabled={selectableVolumes.length === 0 || busy}
+              className="h-4 w-4 cursor-pointer rounded border-white/25 bg-neutral-900 accent-[#e0483e] disabled:cursor-not-allowed disabled:opacity-40"
+            />
+            <span>
+              Selecionar todos{' '}
+              <span className="font-mono text-[11px] text-neutral-500">
+                ({selectedVols.size}/{selectableVolumes.length})
+              </span>
             </span>
-          </span>
-        </label>
+          </label>
+          <ExportFormatSelector
+            value={exportFormat}
+            onChange={onChangeExportFormat}
+            compact
+          />
+        </div>
         <div className="flex items-center gap-2">
           {selectedVols.size > 0 && (
             <button
@@ -1147,9 +1187,12 @@ function PendingVolumesPanel({
                     )}
                   </div>
                   <div className="space-y-0.5 border-t border-neutral-800 px-2.5 py-2">
-                    <p className="truncate font-mono text-xs font-bold text-neutral-100">
-                      {v.name}
-                    </p>
+                    <div className="flex items-center justify-between gap-1">
+                      <p className="truncate font-mono text-xs font-bold text-neutral-100">
+                        {v.name}
+                      </p>
+                      <FormatBadges formats={volumeFormats[v.name]} size="xs" />
+                    </div>
                     <p className="truncate text-[11px] text-neutral-400">
                       {numberRange(v.chapters)}
                     </p>
@@ -1389,8 +1432,16 @@ function DownloadFolderSection({ onSynced }: { onSynced?: () => void }) {
     setSyncMsg(null)
     try {
       const res = await api.syncLibrary()
+      const parts: string[] = []
+      if (res.epubVolumes > 0 || res.epubIssues > 0) {
+        parts.push(`EPUB: ${res.epubVolumes} vol / ${res.epubIssues} cap`)
+      }
+      if (res.pdfVolumes > 0 || res.pdfIssues > 0) {
+        parts.push(`PDF: ${res.pdfVolumes} vol / ${res.pdfIssues} cap`)
+      }
+      const fmtSuffix = parts.length > 0 ? ` (${parts.join(' · ')})` : ''
       setSyncMsg(
-        `Sincronizado: ${res.works} ${res.works === 1 ? 'obra' : 'obras'} · ${res.volumes} vol · ${res.issues} cap`,
+        `Sincronizado: ${res.works} ${res.works === 1 ? 'obra' : 'obras'} · ${res.volumes} vol · ${res.issues} cap${fmtSuffix}`,
       )
       onSynced?.()
     } catch (err) {
@@ -1454,135 +1505,6 @@ function DownloadFolderSection({ onSynced }: { onSynced?: () => void }) {
         Padrão: pasta Downloads do sistema. Clique em Sincronizar sempre que
         mudar arquivos manualmente.
       </p>
-    </div>
-  )
-}
-
-// ── Alerta de captcha do leitor ───────────────────────────────────────────────
-
-function CaptchaJobAlert({
-  jobId,
-  title,
-  listTick,
-}: {
-  jobId: string
-  title: string
-  listTick: number
-}) {
-  const { data } = useAsync(() => api.getJob(jobId), [jobId, listTick])
-  if (!data) return null
-
-  const captchaTasks = data.tasks.filter(
-    (t) =>
-      t.status === 'failed' &&
-      typeof t.error === 'string' &&
-      t.error.startsWith('captcha do leitor'),
-  )
-  if (captchaTasks.length === 0) return null
-
-  return <CaptchaJobAlertView title={title} captchaTasks={captchaTasks} />
-}
-
-// View compacta e recolhível do alerta de captcha. Antes listava TODOS os
-// capítulos que falharam de uma vez: quando o captcha derruba dezenas/centenas
-// de capítulos, essa lista virava uma parede que empurrava e tampava os botões
-// "Refazer o que faltou" dos volumes. Agora fica recolhida por padrão e, quando
-// aberta, a lista tem altura limitada com scroll - basta UM link para resolver.
-function CaptchaJobAlertView({
-  title,
-  captchaTasks,
-}: {
-  title: string
-  captchaTasks: ChapterTask[]
-}) {
-  const [open, setOpen] = useState(false)
-  const first = captchaTasks[0]
-
-  return (
-    <div className="rounded-xl border border-amber-700/30 bg-amber-950/20 p-3">
-      <div className="flex items-start gap-2.5">
-        <AlertTriangle
-          size={14}
-          className="mt-0.5 shrink-0 text-amber-400"
-          aria-hidden="true"
-        />
-        <div className="min-w-0 flex-1 space-y-1">
-          <p className="font-mono text-xs font-semibold uppercase tracking-wide text-amber-300">
-            Captcha do leitor - {title}
-          </p>
-          <p className="text-xs leading-relaxed text-amber-200/70">
-            O leitor tem seu próprio anti-bot. Abra{' '}
-            <span className="font-semibold text-amber-200">
-              um capítulo qualquer
-            </span>{' '}
-            no Navegador, passe pelo captcha e{' '}
-            <span className="font-semibold text-amber-200">volte aqui</span>.
-            Depois use{' '}
-            <span className="font-semibold text-amber-200">
-              Refazer o que faltou
-            </span>{' '}
-            - ele repega todos de uma vez.
-          </p>
-          {/* Atalho: um único link basta para resolver o captcha */}
-          {first && (
-            <a
-              href={first.chapter.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-amber-200 underline underline-offset-2 hover:text-amber-100"
-            >
-              Abrir Cap. {first.chapter.number} e resolver
-            </a>
-          )}
-        </div>
-      </div>
-
-      {/* Lista completa recolhida por padrão - não tampa mais os botões */}
-      {captchaTasks.length > 1 && (
-        <div className="mt-2 pl-6">
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            className="flex items-center gap-1 font-mono text-[11px] text-amber-400/70 transition-colors hover:text-amber-300"
-          >
-            {open ? (
-              <ChevronUp size={12} aria-hidden="true" />
-            ) : (
-              <ChevronDown size={12} aria-hidden="true" />
-            )}
-            {open
-              ? 'Esconder capítulos'
-              : `Ver os ${captchaTasks.length} capítulos que falharam`}
-          </button>
-          {open && (
-            <ul className="retro-scroll mt-1.5 max-h-32 space-y-1 overflow-y-auto pr-1">
-              {captchaTasks.map((task) => (
-                <li
-                  key={task.chapter.id}
-                  className="font-mono text-xs text-amber-300"
-                >
-                  <a
-                    href={task.chapter.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline underline-offset-2 hover:text-amber-100"
-                  >
-                    Cap. {task.chapter.number}
-                  </a>
-                  {task.chapter.title &&
-                    task.chapter.title !== task.chapter.number && (
-                      <span className="text-amber-400/60">
-                        {' '}
-                        - {task.chapter.title}
-                      </span>
-                    )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
     </div>
   )
 }
@@ -1970,7 +1892,6 @@ function JobCard({
 }: JobCardProps) {
   const [expanded, setExpanded] = useState(false)
   const [showEpubModal, setShowEpubModal] = useState(false)
-  const { block } = useSessionContext()
   // Adaptador estável do editor "Consertar volumes" para este download.
   const jobEditor = useMemo(() => api.jobEditor(job.jobId), [job.jobId])
 
@@ -2021,9 +1942,6 @@ function JobCard({
   const active = job.status === 'running' || job.status === 'queued'
   const missing = job.totalChapters - job.completedChapters
   const canRetry = !active && missing > 0
-  // Bloqueio do site ativo + job rodando = está pausado esperando a liberação.
-  const waiting = !!block?.active && job.status === 'running'
-  const blockUntil = block?.rawTime || ''
 
   // Verificação na pasta real: chapterId → {pages, onDisk}. null = ainda não conferido.
   const [diskMap, setDiskMap] = useState<Record<
@@ -2131,13 +2049,6 @@ function JobCard({
             <span className="font-mono text-[11px] text-neutral-500">
               {job.completedChapters}/{job.totalChapters} cap.
             </span>
-            {waiting && (
-              <span className="flex items-center gap-1 rounded border border-rose-900/60 bg-rose-950/40 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
-                <Hourglass size={9} aria-hidden="true" />
-                aguardando liberação{blockUntil ? ` até ${blockUntil}` : ''} -
-                retoma sozinho
-              </span>
-            )}
             {canRetry && (
               <>
                 <span
@@ -2339,10 +2250,10 @@ function JobCard({
                   type="button"
                   onClick={() => setShowEpubModal(true)}
                   className="flex items-center gap-1.5 rounded-lg border border-amber-800/60 bg-amber-950/30 px-2.5 py-1 font-mono text-[11px] text-amber-300 transition-colors hover:bg-amber-950/60"
-                  title="Gerar EPUB (Kindle) por volume ou por capítulo"
+                  title="Exportar EPUB e/ou PDF por volume ou por capítulo"
                 >
                   <BookOpen size={11} aria-hidden="true" />
-                  EPUB
+                  Exportar
                 </button>
                 <button
                   type="button"
@@ -2364,6 +2275,7 @@ function JobCard({
                 api.exportJobEpub(job.jobId, {
                   mode: opts.mode,
                   direction: opts.direction,
+                  format: opts.format,
                 })
               }
               onClose={() => setShowEpubModal(false)}

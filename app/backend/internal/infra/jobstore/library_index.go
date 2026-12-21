@@ -5,18 +5,41 @@ import (
 	"strings"
 	"time"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 const libraryIndexSchema = `
 CREATE TABLE IF NOT EXISTS library_index (
-	work_key  TEXT PRIMARY KEY,
-	work_name TEXT NOT NULL,
-	author    TEXT NOT NULL,
-	volumes   TEXT NOT NULL,
-	issues    TEXT NOT NULL,
-	synced_at INTEGER NOT NULL
+	work_key     TEXT PRIMARY KEY,
+	work_name    TEXT NOT NULL,
+	author       TEXT NOT NULL,
+	volumes      TEXT NOT NULL,
+	issues       TEXT NOT NULL,
+	formats      TEXT NOT NULL DEFAULT '[]',
+	epub_volumes TEXT NOT NULL DEFAULT '[]',
+	pdf_volumes  TEXT NOT NULL DEFAULT '[]',
+	epub_issues  TEXT NOT NULL DEFAULT '[]',
+	pdf_issues   TEXT NOT NULL DEFAULT '[]',
+	synced_at    INTEGER NOT NULL
 );`
+
+func ensureSlice(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func marshalStringSlice(s []string) (string, error) {
+	b, err := json.Marshal(ensureSlice(s))
+	return string(b), err
+}
+
+func unmarshalStringSlice(raw string) []string {
+	var out []string
+	_ = json.Unmarshal([]byte(raw), &out)
+	return ensureSlice(out)
+}
 
 // ReplaceLibraryIndex atomically rewrites the entire library_index table from a
 // fresh scan of the user's download directory.
@@ -33,18 +56,41 @@ func (s *Store) ReplaceLibraryIndex(entries []domain.LibraryIndexEntry) error {
 	if _, err := tx.Exec(`DELETE FROM library_index`); err != nil {
 		return err
 	}
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO library_index (work_key, work_name, author, volumes, issues, synced_at) VALUES (?, ?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO library_index (
+		work_key, work_name, author, volumes, issues,
+		formats, epub_volumes, pdf_volumes, epub_issues, pdf_issues, synced_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
 	for _, e := range entries {
-		volsJSON, err := json.Marshal(e.Volumes)
+		volsJSON, err := marshalStringSlice(e.Volumes)
 		if err != nil {
 			return err
 		}
-		issuesJSON, err := json.Marshal(e.Issues)
+		issuesJSON, err := marshalStringSlice(e.Issues)
+		if err != nil {
+			return err
+		}
+		formatsJSON, err := marshalStringSlice(e.Formats)
+		if err != nil {
+			return err
+		}
+		epubVolsJSON, err := marshalStringSlice(e.EpubVolumes)
+		if err != nil {
+			return err
+		}
+		pdfVolsJSON, err := marshalStringSlice(e.PdfVolumes)
+		if err != nil {
+			return err
+		}
+		epubIssuesJSON, err := marshalStringSlice(e.EpubIssues)
+		if err != nil {
+			return err
+		}
+		pdfIssuesJSON, err := marshalStringSlice(e.PdfIssues)
 		if err != nil {
 			return err
 		}
@@ -52,8 +98,13 @@ func (s *Store) ReplaceLibraryIndex(entries []domain.LibraryIndexEntry) error {
 			strings.ToLower(strings.TrimSpace(e.WorkKey)),
 			e.WorkName,
 			e.Author,
-			string(volsJSON),
-			string(issuesJSON),
+			volsJSON,
+			issuesJSON,
+			formatsJSON,
+			epubVolsJSON,
+			pdfVolsJSON,
+			epubIssuesJSON,
+			pdfIssuesJSON,
 			e.SyncedAt.Unix(),
 		); err != nil {
 			return err
@@ -73,25 +124,29 @@ func (s *Store) LookupLibraryIndex(keys ...string) (domain.LibraryIndexEntry, bo
 			continue
 		}
 		var e domain.LibraryIndexEntry
-		var volsJSON, issuesJSON string
+		var volsJSON, issuesJSON, formatsJSON, epubVolsJSON, pdfVolsJSON, epubIssuesJSON, pdfIssuesJSON string
 		var syncedUnix int64
 		err := s.db.QueryRow(
-			`SELECT work_key, work_name, author, volumes, issues, synced_at FROM library_index WHERE work_key = ?`,
+			`SELECT work_key, work_name, author, volumes, issues,
+			        formats, epub_volumes, pdf_volumes, epub_issues, pdf_issues, synced_at
+			   FROM library_index WHERE work_key = ?`,
 			k,
-		).Scan(&e.WorkKey, &e.WorkName, &e.Author, &volsJSON, &issuesJSON, &syncedUnix)
+		).Scan(
+			&e.WorkKey, &e.WorkName, &e.Author, &volsJSON, &issuesJSON,
+			&formatsJSON, &epubVolsJSON, &pdfVolsJSON, &epubIssuesJSON, &pdfIssuesJSON, &syncedUnix,
+		)
 		if err != nil {
 			continue
 		}
-		_ = json.Unmarshal([]byte(volsJSON), &e.Volumes)
-		_ = json.Unmarshal([]byte(issuesJSON), &e.Issues)
+		e.Volumes = unmarshalStringSlice(volsJSON)
+		e.Issues = unmarshalStringSlice(issuesJSON)
+		e.Formats = unmarshalStringSlice(formatsJSON)
+		e.EpubVolumes = unmarshalStringSlice(epubVolsJSON)
+		e.PdfVolumes = unmarshalStringSlice(pdfVolsJSON)
+		e.EpubIssues = unmarshalStringSlice(epubIssuesJSON)
+		e.PdfIssues = unmarshalStringSlice(pdfIssuesJSON)
 		if syncedUnix > 0 {
 			e.SyncedAt = time.Unix(syncedUnix, 0)
-		}
-		if e.Volumes == nil {
-			e.Volumes = []string{}
-		}
-		if e.Issues == nil {
-			e.Issues = []string{}
 		}
 		return e, true, nil
 	}
@@ -104,7 +159,9 @@ func (s *Store) ListLibraryIndex() ([]domain.LibraryIndexEntry, error) {
 	defer s.mu.Unlock()
 
 	rows, err := s.db.Query(
-		`SELECT work_key, work_name, author, volumes, issues, synced_at FROM library_index ORDER BY LOWER(work_name) ASC`,
+		`SELECT work_key, work_name, author, volumes, issues,
+		        formats, epub_volumes, pdf_volumes, epub_issues, pdf_issues, synced_at
+		   FROM library_index ORDER BY LOWER(work_name) ASC`,
 	)
 	if err != nil {
 		return nil, err
@@ -114,21 +171,23 @@ func (s *Store) ListLibraryIndex() ([]domain.LibraryIndexEntry, error) {
 	out := []domain.LibraryIndexEntry{}
 	for rows.Next() {
 		var e domain.LibraryIndexEntry
-		var volsJSON, issuesJSON string
+		var volsJSON, issuesJSON, formatsJSON, epubVolsJSON, pdfVolsJSON, epubIssuesJSON, pdfIssuesJSON string
 		var syncedUnix int64
-		if err := rows.Scan(&e.WorkKey, &e.WorkName, &e.Author, &volsJSON, &issuesJSON, &syncedUnix); err != nil {
+		if err := rows.Scan(
+			&e.WorkKey, &e.WorkName, &e.Author, &volsJSON, &issuesJSON,
+			&formatsJSON, &epubVolsJSON, &pdfVolsJSON, &epubIssuesJSON, &pdfIssuesJSON, &syncedUnix,
+		); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(volsJSON), &e.Volumes)
-		_ = json.Unmarshal([]byte(issuesJSON), &e.Issues)
+		e.Volumes = unmarshalStringSlice(volsJSON)
+		e.Issues = unmarshalStringSlice(issuesJSON)
+		e.Formats = unmarshalStringSlice(formatsJSON)
+		e.EpubVolumes = unmarshalStringSlice(epubVolsJSON)
+		e.PdfVolumes = unmarshalStringSlice(pdfVolsJSON)
+		e.EpubIssues = unmarshalStringSlice(epubIssuesJSON)
+		e.PdfIssues = unmarshalStringSlice(pdfIssuesJSON)
 		if syncedUnix > 0 {
 			e.SyncedAt = time.Unix(syncedUnix, 0)
-		}
-		if e.Volumes == nil {
-			e.Volumes = []string{}
-		}
-		if e.Issues == nil {
-			e.Issues = []string{}
 		}
 		out = append(out, e)
 	}

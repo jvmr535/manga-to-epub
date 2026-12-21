@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // coverEditsSchema guarda as edições de capa por capítulo, chaveadas pelo CAMINHO

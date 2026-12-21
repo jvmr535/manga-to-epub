@@ -151,7 +151,7 @@ func Build(cfg BookConfig) ([]byte, error) {
 	}
 	bookID := strings.TrimSpace(cfg.ID)
 	if bookID == "" {
-		bookID = fmt.Sprintf("urn:meumanga:%d:%s", mod.UnixNano(), sanitizeID(title))
+		bookID = fmt.Sprintf("urn:manga-to-epub:%d:%s", mod.UnixNano(), sanitizeID(title))
 	}
 
 	var buf bytes.Buffer

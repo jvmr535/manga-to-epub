@@ -3,7 +3,7 @@ package usecase
 import (
 	"sync"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // EventBus is a simple in-memory fan-out of download events to SSE subscribers.

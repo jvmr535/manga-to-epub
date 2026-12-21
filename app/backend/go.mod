@@ -1,4 +1,4 @@
-module meumanga
+module manga-to-epub
 
 go 1.25.4
 

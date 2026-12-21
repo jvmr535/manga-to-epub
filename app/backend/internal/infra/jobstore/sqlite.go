@@ -1,5 +1,5 @@
-// Package jobstore persists download jobs (the history) and the active rate-limit
-// block window in a local SQLite database, so both survive restarting the app.
+// Package jobstore persists download jobs in a local SQLite database, so
+// history survives restarting the app.
 package jobstore
 
 import (
@@ -10,14 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 
 	_ "modernc.org/sqlite"
 )
 
-// Store is a SQLite-backed persistence layer for jobs and the block window.
+// Store is a SQLite-backed persistence layer for jobs, mounts, library index,
+// cover archive, and local settings.
 type Store struct {
 	mu sync.Mutex
 	db *sql.DB
@@ -77,6 +77,19 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(libraryIndexSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("library index schema: %w", err)
+	}
+	// Migrações idempotentes para rastrear formatos (EPUB / PDF) no índice.
+	for _, col := range []string{
+		`ALTER TABLE library_index ADD COLUMN formats TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE library_index ADD COLUMN epub_volumes TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE library_index ADD COLUMN pdf_volumes TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE library_index ADD COLUMN epub_issues TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE library_index ADD COLUMN pdf_issues TEXT NOT NULL DEFAULT '[]'`,
+	} {
+		if _, err := db.Exec(col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			_ = db.Close()
+			return nil, fmt.Errorf("library index migration: %w", err)
+		}
 	}
 	return &Store{db: db}, nil
 }
@@ -189,8 +202,7 @@ func (s *Store) attachCovers(job *domain.Job) error {
 }
 
 // GetSetting reads a persisted preference from the kv table (namespaced under
-// "setting:" so it never clashes with internal keys like 'block'). ok=false when
-// the key was never set.
+// "setting:"). ok=false when the key was never set.
 func (s *Store) GetSetting(key string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,49 +226,4 @@ func (s *Store) SetSetting(key, value string) error {
 		`INSERT INTO kv (k, v) VALUES (?, ?)
 		 ON CONFLICT(k) DO UPDATE SET v = excluded.v`, "setting:"+key, value)
 	return err
-}
-
-// SaveBlock persists the active block window. A zero `until` clears it.
-func (s *Store) SaveBlock(until time.Time, raw string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// zero => 0 nanos, um sentinela de "sem bloqueio" que sobrevive ao round-trip
-	// (time.Time{} não volta idêntico via UnixNano).
-	var nano int64
-	if !until.IsZero() {
-		nano = until.UnixNano()
-	}
-	payload, err := json.Marshal(map[string]any{"until": nano, "raw": raw})
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(
-		`INSERT INTO kv (k, v) VALUES ('block', ?)
-		 ON CONFLICT(k) DO UPDATE SET v = excluded.v`, string(payload))
-	return err
-}
-
-// LoadBlock returns the persisted block window, or a zero time if none.
-func (s *Store) LoadBlock() (time.Time, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var v string
-	err := s.db.QueryRow(`SELECT v FROM kv WHERE k = 'block'`).Scan(&v)
-	if err == sql.ErrNoRows {
-		return time.Time{}, "", nil
-	}
-	if err != nil {
-		return time.Time{}, "", err
-	}
-	var payload struct {
-		Until int64  `json:"until"`
-		Raw   string `json:"raw"`
-	}
-	if err := json.Unmarshal([]byte(v), &payload); err != nil {
-		return time.Time{}, "", err
-	}
-	if payload.Until == 0 {
-		return time.Time{}, "", nil
-	}
-	return time.Unix(0, payload.Until), payload.Raw, nil
 }

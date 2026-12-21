@@ -1,6 +1,5 @@
 // Package mangadex implements domain.Source against the official, public
-// MangaDex REST API (https://api.mangadex.org) using plain net/http — no browser,
-// no cookies, no Cloudflare, no Keychain popup, and no captchas.
+// MangaDex REST API (https://api.mangadex.org) using plain net/http.
 package mangadex
 
 import (
@@ -17,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 const (
@@ -29,7 +28,7 @@ const (
 	defaultAPIBase     = "https://api.mangadex.org"
 	defaultUploadsBase = "https://uploads.mangadex.org"
 	defaultSiteBase    = "https://mangadex.org"
-	userAgent          = "meu-manga-epub/1.0 (local Kindle EPUB reader)"
+	userAgent          = "manga-to-epub/1.0 (local EPUB reader)"
 )
 
 // Adapter implements domain.Source for MangaDex.

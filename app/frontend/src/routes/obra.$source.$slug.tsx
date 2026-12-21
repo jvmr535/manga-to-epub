@@ -14,7 +14,6 @@ import {
 } from 'lucide-react'
 import {
   api,
-  NoSessionError,
   type Chapter,
   type DownloadRequest,
   type LibraryWorkStatus,
@@ -22,12 +21,16 @@ import {
   type VolumeInput,
 } from '~/api/client'
 import { ChapterList, sortChapters } from '~/components/ChapterList'
+import {
+  ExportFormatSelector,
+  FormatBadges,
+} from '~/components/ExportFormatSelector'
 import { FilterChip } from '~/components/FilterChip'
 import { HelpButton } from '~/components/HelpButton'
 import { VolumeBuilder } from '~/components/VolumeBuilder'
-import { useSessionContext } from '~/context/session'
 import { useAsync } from '~/hooks/useAsync'
 import { useIncremental } from '~/hooks/useIncremental'
+import { setExportFormat, useExportFormat } from '~/lib/exportFormatStore'
 import { setPendingDownload } from '~/lib/pendingDownload'
 import { thumbSrc } from '~/utils/img'
 
@@ -41,14 +44,13 @@ type Order = 'asc' | 'desc'
 function ObraPage() {
   const { source, slug } = Route.useParams()
   const navigate = useNavigate()
-  const { refresh: refreshSession } = useSessionContext()
 
   const [lang, setLang] = useState<SearchLang>(() => {
     if (typeof window === 'undefined') return 'pt-br'
     return window.localStorage.getItem('mm_search_lang') === 'en' ? 'en' : 'pt-br'
   })
 
-  const { data, error, rawError, loading, reload } = useAsync(
+  const { data, error, loading } = useAsync(
     () => api.chapters(source, slug, lang),
     [source, slug, lang],
   )
@@ -70,20 +72,14 @@ function ObraPage() {
   const [selFilter, setSelFilter] = useState<'all' | 'sel' | 'unsel'>('all')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [submitSessionError, setSubmitSessionError] = useState(false)
   const [libStatus, setLibStatus] = useState<LibraryWorkStatus | null>(null)
   const [syncing, setSyncing] = useState(false)
+  const exportFormat = useExportFormat()
   // null = sem override (usa o título original); string = título editado pelo usuário
   const [titleOverride, setTitleOverride] = useState<string | null>(null)
   // true quando o usuário edita o nome do mangá manualmente — impede que a
   // restauração da montagem salva (abaixo) sobrescreva o que ele está digitando.
   const userEditedTitleRef = useRef(false)
-
-  const isSessionError = rawError instanceof NoSessionError
-
-  useEffect(() => {
-    if (isSessionError) refreshSession()
-  }, [isSessionError, refreshSession])
 
   // Se esta obra já tem uma montagem salva, abre direto em "Montar volumes"
   // (a não ser que o usuário já tenha trocado o modo manualmente) e restaura o
@@ -261,7 +257,6 @@ function ObraPage() {
     if (!data) return
     setSubmitting(true)
     setSubmitError(null)
-    setSubmitSessionError(false)
     try {
       const body: DownloadRequest = {
         source,
@@ -276,16 +271,13 @@ function ObraPage() {
         })),
         epubMode: volumes && volumes.length > 0 ? 'volume' : 'chapter',
         epubDirection: 'ltr',
+        exportFormat,
         metadata: data.manga,
       }
       if (volumes) body.volumes = volumes
       await api.createJob(body)
       navigate({ to: '/downloads' })
     } catch (err) {
-      if (err instanceof NoSessionError) {
-        setSubmitSessionError(true)
-        refreshSession()
-      }
       setSubmitError(err instanceof Error ? err.message : String(err))
     } finally {
       setSubmitting(false)
@@ -302,6 +294,7 @@ function ObraPage() {
       title: titleOverride ?? data.manga.title,
       order,
       volumes,
+      exportFormat,
       metadata: data.manga,
     })
     navigate({ to: '/downloads' })
@@ -319,30 +312,6 @@ function ObraPage() {
   }
 
   if (error) {
-    if (isSessionError) {
-      return (
-        <div className="rounded-xl bg-amber-950/50 px-5 py-4 text-sm text-amber-300">
-          Sessão Cloudflare inválida - resolva o desafio no Navegador (veja o aviso
-          acima).{' '}
-          <button onClick={reload} className="underline hover:text-amber-200">
-            Tentar de novo
-          </button>
-        </div>
-      )
-    }
-    if (error?.startsWith('bloqueio temporário')) {
-      return (
-        <div className="space-y-2 rounded-xl border border-rose-800/50 bg-rose-950/40 px-5 py-4 text-sm text-rose-200">
-          <p className="font-semibold text-rose-200">
-            Bloqueio temporário do site (não é o Cloudflare)
-          </p>
-          <p className="text-rose-200/80">{error}</p>
-          <p className="text-xs text-rose-300/60">
-            Espere o horário indicado - tentar agora só prolonga o bloqueio.
-          </p>
-        </div>
-      )
-    }
     return (
       <div className="rounded-xl bg-red-950/60 px-5 py-4 text-sm text-red-400">
         {error}
@@ -419,7 +388,10 @@ function ObraPage() {
             {libStatus?.found && (
               <span className="flex items-center gap-1.5 rounded-md border border-emerald-700/40 bg-emerald-950/40 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-300">
                 <CheckCircle2 size={13} aria-hidden="true" />
-                {libStatus.volumes.length} vol · {libStatus.issues.length} cap baixados
+                <span>
+                  {libStatus.volumes.length} vol · {libStatus.issues.length} cap baixados
+                </span>
+                <FormatBadges formats={libStatus.formats} size="xs" />
               </span>
             )}
             <button
@@ -477,16 +449,8 @@ function ObraPage() {
 
       {/* Erro de envio */}
       {submitError && (
-        <div
-          className={`rounded-xl px-4 py-3 text-sm ${
-            submitSessionError
-              ? 'bg-amber-950/50 text-amber-300'
-              : 'bg-red-950/60 text-red-400'
-          }`}
-        >
-          {submitSessionError
-            ? 'Sessão Cloudflare inválida - resolva o desafio no Navegador (veja o aviso acima).'
-            : submitError}
+        <div className="rounded-xl bg-red-950/60 px-4 py-3 text-sm text-red-400">
+          {submitError}
         </div>
       )}
 
@@ -499,8 +463,8 @@ function ObraPage() {
         </div>
       )}
 
-      {/* Barra de modo */}
-      <div className="flex items-center gap-3">
+      {/* Barra de modo + seletor de formato */}
+      <div className="flex flex-wrap items-center gap-3">
         <div
           className="flex overflow-hidden rounded-lg border border-neutral-700 text-sm"
           role="group"
@@ -529,6 +493,7 @@ function ObraPage() {
             Montar volumes
           </button>
         </div>
+        <ExportFormatSelector value={exportFormat} onChange={setExportFormat} />
       </div>
 
       {/* ── Modo simples ──────────────────────────────────────────────────────── */}

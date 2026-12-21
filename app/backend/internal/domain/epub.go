@@ -17,23 +17,44 @@ const (
 	EpubDirectionLTR EpubDirection = "ltr" // Esquerda → Direita (HQ/webtoon)
 )
 
-// EpubSettings stores the user's default EPUB generation preferences.
+// ExportFormat defines which output file format(s) to generate.
+type ExportFormat string
+
+const (
+	ExportFormatEpub ExportFormat = "epub" // Apenas EPUB 3 (Kindle)
+	ExportFormatPDF  ExportFormat = "pdf"  // Apenas PDF
+	ExportFormatBoth ExportFormat = "both" // EPUB 3 + PDF
+)
+
+// NormalizeExportFormat coerces empty/unknown values to ExportFormatEpub.
+func NormalizeExportFormat(f ExportFormat) ExportFormat {
+	switch f {
+	case ExportFormatPDF, ExportFormatBoth:
+		return f
+	default:
+		return ExportFormatEpub
+	}
+}
+
+// EpubSettings stores the user's default export generation preferences.
 type EpubSettings struct {
 	AutoGenerate bool          `json:"autoGenerate"`
 	Mode         EpubMode      `json:"mode"`
 	Direction    EpubDirection `json:"direction"`
+	Format       ExportFormat  `json:"format,omitempty"`
 }
 
-// DefaultEpubSettings returns sensible defaults for Kindle EPUB readers.
+// DefaultEpubSettings returns sensible defaults for readers.
 func DefaultEpubSettings() EpubSettings {
 	return EpubSettings{
 		AutoGenerate: true,
 		Mode:         EpubModeVolume,
 		Direction:    EpubDirectionLTR,
+		Format:       ExportFormatEpub,
 	}
 }
 
-// Valid checks whether mode and direction hold known values.
+// Valid checks whether mode, direction, and format hold known values.
 func (s EpubSettings) Valid() bool {
 	switch s.Mode {
 	case EpubModeNone, EpubModeVolume, EpubModeChapter:
@@ -45,20 +66,26 @@ func (s EpubSettings) Valid() bool {
 	default:
 		return false
 	}
+	switch s.Format {
+	case "", ExportFormatEpub, ExportFormatPDF, ExportFormatBoth:
+	default:
+		return false
+	}
 	return true
 }
 
-// EpubExportOptions configures an on-demand EPUB export.
+// EpubExportOptions configures an on-demand EPUB/PDF export.
 type EpubExportOptions struct {
-	Mode      EpubMode      `json:"mode"`      // "volume" | "chapter"
-	Direction EpubDirection `json:"direction"` // "rtl" | "ltr"
-	Volume    string        `json:"volume"`    // optional volume folder/name filter
-	Chapter   string        `json:"chapter"`   // optional chapter folder/number filter
+	Mode      EpubMode      `json:"mode"`             // "volume" | "chapter"
+	Direction EpubDirection `json:"direction"`        // "rtl" | "ltr"
+	Format    ExportFormat  `json:"format,omitempty"` // "epub" | "pdf" | "both"
+	Volume    string        `json:"volume"`           // optional volume folder/name filter
+	Chapter   string        `json:"chapter"`          // optional chapter folder/number filter
 }
 
-// EpubResult reports the generated EPUB files on disk.
+// EpubResult reports the generated EPUB/PDF files on disk.
 type EpubResult struct {
 	Dir   string   `json:"dir"`
 	Count int      `json:"count"`
-	Files []string `json:"files"` // basenames of generated .epub files
+	Files []string `json:"files"` // basenames of generated .epub / .pdf files
 }

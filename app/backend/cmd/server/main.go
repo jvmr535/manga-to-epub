@@ -12,28 +12,16 @@ import (
 	"syscall"
 	"time"
 
-	"meumanga/internal/adapter/comickz"
-	"meumanga/internal/adapter/mangadex"
-	"meumanga/internal/adapter/registry"
-	"meumanga/internal/config"
-	"meumanga/internal/domain"
-	"meumanga/internal/infra/dialog"
-	"meumanga/internal/infra/httpapi"
-	"meumanga/internal/infra/jobstore"
-	"meumanga/internal/infra/storage"
-	"meumanga/internal/usecase"
+	"manga-to-epub/internal/adapter/comickz"
+	"manga-to-epub/internal/adapter/mangadex"
+	"manga-to-epub/internal/adapter/registry"
+	"manga-to-epub/internal/config"
+	"manga-to-epub/internal/infra/dialog"
+	"manga-to-epub/internal/infra/httpapi"
+	"manga-to-epub/internal/infra/jobstore"
+	"manga-to-epub/internal/infra/storage"
+	"manga-to-epub/internal/usecase"
 )
-
-// openSession implements domain.SessionProvider for public API sources like
-// MangaDex that do not require browser cookies, Keychain access, or Cloudflare.
-type openSession struct{}
-
-func (openSession) Session(context.Context, string) (domain.Session, error) {
-	return domain.Session{
-		Cookies:   map[string]string{"cf_clearance": "public-api"},
-		UserAgent: "meu-manga-epub/1.0",
-	}, nil
-}
 
 func main() {
 	cfg := config.Load()
@@ -49,7 +37,7 @@ func main() {
 	}
 
 	// histórico persistente (SQLite) — sobrevive a fechar o app
-	history, err := jobstore.Open(filepath.Join(cfg.DataDir, "meumanga.db"))
+	history, err := jobstore.Open(filepath.Join(cfg.DataDir, "manga-to-epub.db"))
 	if err != nil {
 		log.Fatalf("job store: %v", err)
 	}
@@ -106,7 +94,6 @@ func main() {
 		Downloads:    downloader,
 		Settings:     settings,
 		Events:       bus,
-		Session:      openSession{},
 		Host:         mangadex.APIHost,
 		Quit:         quit,
 		Files:        store,
@@ -120,7 +107,7 @@ func main() {
 	srv := &http.Server{Addr: cfg.Addr, Handler: server.Handler()}
 
 	go func() {
-		log.Printf("meu-manga backend on %s (fontes: MangaDex, ComickZ | downloads -> %s)", cfg.Addr, store.Root())
+		log.Printf("manga-to-epub backend on %s (fontes: MangaDex, ComickZ | downloads -> %s)", cfg.Addr, store.Root())
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen: %v", err)
 		}

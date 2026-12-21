@@ -4,14 +4,6 @@ export const API_BASE =
   (typeof process !== 'undefined' && process.env?.MM_BACKEND) ||
   'http://localhost:8080'
 
-// Lançado quando o backend retorna 424 - sessão Cloudflare inválida.
-export class NoSessionError extends Error {
-  constructor() {
-    super('Sessão Cloudflare inválida - resolva o desafio no Navegador')
-    this.name = 'NoSessionError'
-  }
-}
-
 export type SearchLang = 'pt-br' | 'en'
 export type SearchSource = 'mangadex' | 'comickz'
 
@@ -20,30 +12,9 @@ export interface Source {
   name: string
 }
 
-export interface SessionInfo {
-  valid: boolean
-  source: string
-  detail: string
-}
-
-/**
- * Bloqueio temporário do site (rate-limit por "atividade incomum na rede").
- * Diferente do Cloudflare: não há desafio a resolver, só esperar até `rawTime`.
- */
-export interface BlockInfo {
-  active: boolean
-  /** Instante de liberação em ISO-8601. */
-  until: string
-  /** Horário como o site exibe, ex.: "22:14 GMT-3". */
-  rawTime: string
-  /** Mensagem pronta em pt-BR. */
-  message: string
-}
-
 export interface Health {
   status: string
-  session: SessionInfo
-  block: BlockInfo | null
+  host: string
 }
 
 export interface SearchResult {
@@ -70,7 +41,7 @@ export interface Chapter {
   url: string
   date: string
   /**
-   * Rótulo de volume retornado pelo Sakura (ex.: "Volume 15").
+   * Rótulo de volume retornado pela fonte (ex.: "Volume 15").
    * String vazia para capítulos ainda sem volume (lançamentos recentes).
    * Ausente em fontes que não suportam volumes.
    */
@@ -100,6 +71,10 @@ export interface LibrarySyncSummary {
   works: number
   volumes: number
   issues: number
+  epubVolumes: number
+  pdfVolumes: number
+  epubIssues: number
+  pdfIssues: number
   syncedAt: string
 }
 
@@ -109,6 +84,11 @@ export interface LibraryIndexEntry {
   author: string
   volumes: string[]
   issues: string[]
+  formats: ExportFormat[]
+  epubVolumes: string[]
+  pdfVolumes: string[]
+  epubIssues: string[]
+  pdfIssues: string[]
   syncedAt: string
 }
 
@@ -118,6 +98,11 @@ export interface LibraryWorkStatus {
   workName?: string
   volumes: string[]
   issues: string[]
+  formats: ExportFormat[]
+  epubVolumes: string[]
+  pdfVolumes: string[]
+  epubIssues: string[]
+  pdfIssues: string[]
   syncedAt?: string
 }
 
@@ -135,11 +120,13 @@ export type JobStatus =
 
 export type EpubMode = 'none' | 'volume' | 'chapter'
 export type EpubDirection = 'rtl' | 'ltr'
+export type ExportFormat = 'epub' | 'pdf' | 'both'
 
 export interface EpubSettings {
   autoGenerate: boolean
   mode: EpubMode
   direction: EpubDirection
+  format?: ExportFormat
 }
 
 export interface EpubResult {
@@ -161,6 +148,7 @@ export interface JobSummary {
   createdAt?: string
   epubMode?: EpubMode
   epubDirection?: EpubDirection
+  exportFormat?: ExportFormat
   epubFiles?: string[]
 }
 
@@ -262,6 +250,8 @@ export interface DownloadRequest {
   epubMode?: EpubMode
   /** Sentido de leitura no Kindle: 'rtl' (mangá) ou 'ltr' (HQ/webtoon). */
   epubDirection?: EpubDirection
+  /** Formato de saída: 'epub', 'pdf' ou 'both'. */
+  exportFormat?: ExportFormat
   /** Metadados da obra (autor, sinopse, ano, tags) para EPUB no padrão Calibre. */
   metadata?: MangaInfo
 }
@@ -454,7 +444,6 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { 'content-type': 'application/json' },
     ...init,
   })
-  if (res.status === 424) throw new NoSessionError()
   if (!res.ok) {
     // o backend responde { "error": "mensagem" }; extrai a mensagem limpa
     const text = await res.text().catch(() => '')
@@ -715,12 +704,13 @@ export const api = {
       `/downloads/${encodeURIComponent(jobId)}/tree/chapter/delete`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  /** Gera arquivos EPUB 3 (Kindle) a partir de um download já concluído. */
+  /** Gera arquivos EPUB e/ou PDF a partir de um download já concluído. */
   exportJobEpub: (
     jobId: string,
     body: {
       mode: EpubMode
       direction: EpubDirection
+      format?: ExportFormat
       volume?: string
       chapter?: string
     },
@@ -729,11 +719,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  /** Gera arquivos EPUB 3 (Kindle) a partir de uma pasta arbitrária no disco. */
+  /** Gera arquivos EPUB e/ou PDF a partir de uma pasta arbitrária no disco. */
   exportFolderEpub: (body: {
     path: string
     mode: EpubMode
     direction: EpubDirection
+    format?: ExportFormat
     volume?: string
     chapter?: string
   }) =>

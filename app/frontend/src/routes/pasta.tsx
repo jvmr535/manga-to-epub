@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, type LibraryIndexEntry } from '~/api/client'
+import { FormatBadges } from '~/components/ExportFormatSelector'
 
 export const Route = createFileRoute('/pasta')({
   component: BibliotecaPage,
@@ -68,8 +69,16 @@ function BibliotecaPage() {
       const summary = await api.syncLibrary()
       const list = await api.listLibrary()
       setItems(list)
+      const parts: string[] = []
+      if (summary.epubVolumes > 0 || summary.epubIssues > 0) {
+        parts.push(`EPUB: ${summary.epubVolumes} vol / ${summary.epubIssues} cap`)
+      }
+      if (summary.pdfVolumes > 0 || summary.pdfIssues > 0) {
+        parts.push(`PDF: ${summary.pdfVolumes} vol / ${summary.pdfIssues} cap`)
+      }
+      const fmtSuffix = parts.length > 0 ? ` (${parts.join(' · ')})` : ''
       setSyncMsg(
-        `Sincronizado: ${summary.works} ${summary.works === 1 ? 'obra' : 'obras'} · ${summary.volumes} vol · ${summary.issues} cap`,
+        `Sincronizado: ${summary.works} ${summary.works === 1 ? 'obra' : 'obras'} · ${summary.volumes} vol · ${summary.issues} cap${fmtSuffix}`,
       )
     } catch (e) {
       setError(errMsg(e))
@@ -245,7 +254,7 @@ function BibliotecaPage() {
           </p>
           <p className="mx-auto mt-1 max-w-sm text-xs text-[#8f877f]">
             Clique em <strong>Sincronizar biblioteca</strong> para indexar os
-            volumes e capítulos EPUB já salvos na sua pasta de downloads.
+            volumes e capítulos EPUB e PDF já salvos na sua pasta de downloads.
           </p>
         </div>
       ) : filtered.length === 0 ? (
@@ -289,9 +298,12 @@ function LibraryCard({ item }: { item: LibraryIndexEntry }) {
       }`}
     >
       <div className="space-y-1">
-        <p className="text-[11px] font-bold tracking-[0.14em] text-[#e0483e] uppercase">
-          {item.author}
-        </p>
+        <div className="flex items-start justify-between gap-2">
+          <p className="text-[11px] font-bold tracking-[0.14em] text-[#e0483e] uppercase">
+            {item.author}
+          </p>
+          <FormatBadges formats={item.formats} size="xs" />
+        </div>
         <h2 className="line-clamp-2 text-base font-black tracking-tight text-[#f6f0e4]">
           {item.workName}
         </h2>
@@ -337,6 +349,17 @@ function LibraryCard({ item }: { item: LibraryIndexEntry }) {
             </span>
           </div>
         )}
+        {(item.epubVolumes?.length > 0 || item.pdfVolumes?.length > 0) &&
+          item.formats?.length > 1 && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/[0.06] pt-2 font-mono text-[10px] text-[#9c938a]">
+              {item.epubVolumes?.length > 0 && (
+                <span>EPUB: {item.epubVolumes.length} vol</span>
+              )}
+              {item.pdfVolumes?.length > 0 && (
+                <span>PDF: {item.pdfVolumes.length} vol</span>
+              )}
+            </div>
+          )}
       </div>
     </div>
   )

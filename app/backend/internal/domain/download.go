@@ -35,9 +35,10 @@ type Job struct {
 	TotalChapters     int           `json:"totalChapters"`
 	CompletedChapters int           `json:"completedChapters"`
 	CreatedAt         time.Time     `json:"createdAt"`
-	// EPUB generation preferences and metadata for this job (optional).
+	// EPUB/PDF generation preferences and metadata for this job (optional).
 	EpubMode      EpubMode      `json:"epubMode,omitempty"`
 	EpubDirection EpubDirection `json:"epubDirection,omitempty"`
+	ExportFormat  ExportFormat  `json:"exportFormat,omitempty"`
 	EpubFiles     []string      `json:"epubFiles,omitempty"`
 	Metadata      *Manga        `json:"metadata,omitempty"`
 }

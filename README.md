@@ -54,7 +54,7 @@ O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend 
                └── NOME DO MANGÁ CAP.02 - Nome do Autor.epub
    ```
 5. **Biblioteca e Sincronização via SQLite:**
-   - A tela **Biblioteca** lista todas as obras indexadas no banco SQLite local (`~/.meumanga/meumanga.db`), sem varrer o disco a cada abertura de página.
+   - A tela **Biblioteca** lista todas as obras indexadas no banco SQLite local (`~/.manga-to-epub/manga-to-epub.db`), sem varrer o disco a cada abertura de página.
    - O botão **Sincronizar** reescaneia `<Pasta de Downloads>/<Autor>/<Obra>/{Volumes,Issues}/*.epub` do zero e reescreve o SQLite.
    - Detecta e destaca automaticamente **volumes faltantes** (ex.: `Faltando: VOL. 3, 4, 5`).
    - Na tela de **Downloads**, os cards mostram badges precisos (**`Baixando`**, **`Na fila`**, **`Baixado`**, **`Erro`**), checkboxes de seleção (`Selecionar todos` + seleção individual) e link clicável para abrir a página da obra durante o download.
@@ -95,7 +95,7 @@ O `make` verifica/instala as dependências, compila o frontend, sobe backend (`:
 |---|---|---|
 | `MM_ADDR` | `:8080` | Endereço/porta do backend Go |
 | `MM_DOWNLOAD_DIR` | `~/Downloads` | Pasta raiz dos downloads e da biblioteca |
-| `MM_DATA_DIR` | `~/.meumanga` | Pasta do banco SQLite (histórico, montagens, índice da biblioteca e preferências) |
+| `MM_DATA_DIR` | `~/.manga-to-epub` | Pasta do banco SQLite (histórico, montagens, índice da biblioteca e preferências) |
 | `MM_CHAPTER_DELAY_MS` | `0` | Delay opcional em ms entre capítulos no modo sequencial |
 | `MM_HISTORY_RETENTION_DAYS` | `30` | Dias de retenção do histórico (`0` = manter para sempre) |
 | `MM_COMICKZ_TOKEN` | — | Token JWT opcional para downloads no **ComickZ** (também configurável pela UI e salvo apenas no SQLite local) |
@@ -114,3 +114,7 @@ O `make` verifica/instala as dependências, compila o frontend, sobe backend (`:
 ### Autor
 
 Desenvolvido e mantido por **João Rosa**. Distribuído sob a licença [MIT](LICENSE).
+
+---
+
+<sub>Nota: a base inicial deste repositório foi originalmente inspirada no projeto *meumanga*, do qual divergiu integralmente em arquitetura, fontes, pipeline de geração EPUB 3 e interface.</sub>

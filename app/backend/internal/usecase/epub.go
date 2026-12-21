@@ -8,8 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"meumanga/internal/domain"
-	"meumanga/internal/infra/epub"
+	"manga-to-epub/internal/domain"
+	"manga-to-epub/internal/infra/epub"
+	"manga-to-epub/internal/infra/pdf"
 )
 
 const metadataFileName = "metadata.json"
@@ -144,6 +145,9 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 	if dir != epub.DirectionRTL {
 		dir = epub.DirectionLTR
 	}
+	format := domain.NormalizeExportFormat(opts.Format)
+	wantEpub := format == domain.ExportFormatEpub || format == domain.ExportFormatBoth
+	wantPDF := format == domain.ExportFormatPDF || format == domain.ExportFormatBoth
 
 	// Author folder follows Calibre's exact convention:
 	// <LibraryRoot>/<Author>/<BookTitle>/<BookTitle> - <Author>.epub
@@ -243,39 +247,74 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 			return nil
 		}
 		cleanTitle := g.cleanName(title)
-		// Layout: <LibraryRoot>/<Author>/<Work (EN)>/<Volumes|Issues>/<Title> - <Author>.epub
-		fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
-		outPath := filepath.Join(outRoot, fileName)
+		// Layout: <LibraryRoot>/<Author>/<Work (EN)>/<Volumes|Issues>/<Title> - <Author>.<epub|pdf>
+		if wantEpub {
+			fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
+			outPath := filepath.Join(outRoot, fileName)
 
-		id := ""
-		if bookIDPrefix != "" {
-			if seriesIndex != "" {
-				id = fmt.Sprintf("%s:%s:%s", bookIDPrefix, mode, seriesIndex)
-			} else {
-				id = fmt.Sprintf("%s:%s", bookIDPrefix, mode)
+			id := ""
+			if bookIDPrefix != "" {
+				if seriesIndex != "" {
+					id = fmt.Sprintf("%s:%s:%s", bookIDPrefix, mode, seriesIndex)
+				} else {
+					id = fmt.Sprintf("%s:%s", bookIDPrefix, mode)
+				}
 			}
-		}
 
-		cfg := epub.BookConfig{
-			ID:          id,
-			Title:       title,
-			Series:      tree.Manga,
-			SeriesIndex: seriesIndex,
-			Authors:     authors,
-			Artists:     artists,
-			Description: description,
-			Date:        date,
-			Publisher:   publisher,
-			Subjects:    subjects,
-			Language:    language,
-			Direction:   dir,
-			Chapters:    chapters,
+			cfg := epub.BookConfig{
+				ID:          id,
+				Title:       title,
+				Series:      tree.Manga,
+				SeriesIndex: seriesIndex,
+				Authors:     authors,
+				Artists:     artists,
+				Description: description,
+				Date:        date,
+				Publisher:   publisher,
+				Subjects:    subjects,
+				Language:    language,
+				Direction:   dir,
+				Chapters:    chapters,
+			}
+			if err := epub.WriteFile(outPath, cfg); err != nil {
+				return err
+			}
+			res.Files = append(res.Files, fileName)
+			res.Count++
 		}
-		if err := epub.WriteFile(outPath, cfg); err != nil {
-			return err
+		if wantPDF {
+			pdfName := fmt.Sprintf("%s - %s.pdf", cleanTitle, authorDir)
+			pdfPath := filepath.Join(outRoot, pdfName)
+			pdfChapters := make([]pdf.Chapter, 0, len(chapters))
+			for _, ch := range chapters {
+				pages := make([]pdf.Page, 0, len(ch.Pages))
+				for _, p := range ch.Pages {
+					pages = append(pages, pdf.Page{Name: p.Name, Data: p.Data})
+				}
+				pdfChapters = append(pdfChapters, pdf.Chapter{
+					Title: ch.Title,
+					Pages: pages,
+				})
+			}
+			pdfCfg := pdf.BookConfig{
+				Title:       title,
+				Series:      tree.Manga,
+				SeriesIndex: seriesIndex,
+				Authors:     authors,
+				Artists:     artists,
+				Description: description,
+				Date:        date,
+				Publisher:   publisher,
+				Subjects:    subjects,
+				Language:    language,
+				Chapters:    pdfChapters,
+			}
+			if err := pdf.WriteFile(pdfPath, pdfCfg); err != nil {
+				return err
+			}
+			res.Files = append(res.Files, pdfName)
+			res.Count++
 		}
-		res.Files = append(res.Files, fileName)
-		res.Count++
 		return nil
 	}
 
@@ -370,7 +409,7 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 	}
 
 	if res.Count == 0 {
-		return res, fmt.Errorf("nenhuma página encontrada para gerar EPUB")
+		return res, fmt.Errorf("nenhuma página encontrada para gerar arquivo")
 	}
 	return res, nil
 }

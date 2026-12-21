@@ -1,36 +1,23 @@
-# TanStack Start - Basic Example
+# Mangá to EPUB — Frontend
 
-This is the basic TanStack Start example, demonstrating the fundamentals of building applications with TanStack Router and TanStack Start.
+Interface React 19 / TanStack Start do **Mangá to EPUB**.
 
-- [TanStack Router Docs](https://tanstack.com/router)
+## Desenvolvimento
 
-It's deployed automagically with Netlify!
-
-- [Netlify](https://netlify.com/)
-
-## Start a new project based on this example
-
-To start a new project based on this example, run:
-
-```sh
-npx gitpick TanStack/router/tree/main/examples/react/start-basic start-basic
+```bash
+bun install
+bun run dev
 ```
 
-## Getting Started
+Ou pela raiz do repositório:
 
-From your terminal:
-
-```sh
-pnpm install
-pnpm dev
+```bash
+make dev
 ```
 
-This starts your app in development mode, rebuilding assets on file changes.
+## Build e verificação de tipos
 
-## Build
-
-To build the app for production:
-
-```sh
-pnpm build
+```bash
+bun run build
+bun run tsc --noEmit
 ```

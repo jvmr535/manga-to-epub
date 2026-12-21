@@ -29,7 +29,7 @@ import (
 	"sync"
 	"time"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 const (

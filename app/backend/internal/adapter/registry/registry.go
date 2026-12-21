@@ -3,7 +3,7 @@ package registry
 import (
 	"sync"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // Registry holds the site adapters and exposes them by id, normalized.

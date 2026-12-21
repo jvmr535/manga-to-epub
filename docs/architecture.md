@@ -26,7 +26,7 @@ flowchart LR
     DL --> EPUB["infra/epub (EPUB 3)"]
     EPUB --> FS["<DownloadRoot>/<Author>/<Work>/{Volumes,Issues}/*.epub"]
     SYNC --> FS
-    SYNC --> DB[("SQLite (~/.meumanga/meumanga.db)")]
+    SYNC --> DB[("SQLite (~/.manga-to-epub/manga-to-epub.db)")]
     DL --> DB
     API --> DB
 ```
@@ -107,7 +107,7 @@ cmd/server  Composition root — wires dependencies and starts the HTTP server.
   - Exact viewport dimensions per page (`image.DecodeConfig`).
   - Default reading direction **`ltr`** (left → right), optional **`rtl`**.
   - `OEBPS/nav.xhtml` (EPUB 3 TOC) and `OEBPS/toc.ncx` (EPUB 2 fallback).
-- **`infra/jobstore`** — SQLite persistence (`~/.meumanga/meumanga.db`) storing:
+- **`infra/jobstore`** — SQLite persistence (`~/.manga-to-epub/manga-to-epub.db`) storing:
   - `jobs` & `covers` (download history & per-chapter status)
   - `mounts` (saved volume assemblies)
   - `library_index` (synced EPUB inventory per work)
@@ -154,7 +154,7 @@ completed chapters.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/health` | `{status, source, session:{valid:true,...}, block:null}` |
+| GET | `/api/health` | `{status, host}` |
 | GET | `/api/sources` | Registered sources (`[{id:"mangadex",...}, {id:"comickz",...}]`) |
 | GET | `/api/search?source=&q=&lang=` | Normalized manga list with covers & metadata (`lang`: `pt-br` \| `en`) |
 | GET | `/api/image?source=&url=` | Host-restricted image proxy (sends required `Referer` for CDNs like ComickZ) |

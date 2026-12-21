@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // timeFromNano converte nanossegundos Unix para time.Time (0 = zero time).

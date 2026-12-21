@@ -3,7 +3,7 @@ package usecase
 import (
 	"path/filepath"
 
-	"meumanga/internal/domain"
+	"manga-to-epub/internal/domain"
 )
 
 // EditStore é o armazenamento em disco que o editor "Consertar volumes" lê e
