@@ -79,6 +79,7 @@ export interface MangaInfo {
   mangaId?: string
   slug: string
   title: string
+  titleEn?: string
   thumbUrl: string
   status?: string
   demographic?: string
@@ -90,6 +91,31 @@ export interface MangaInfo {
   tags?: string[]
   publisher?: string
   language?: string
+}
+
+export interface LibrarySyncSummary {
+  works: number
+  volumes: number
+  issues: number
+  syncedAt: string
+}
+
+export interface LibraryIndexEntry {
+  workKey: string
+  workName: string
+  author: string
+  volumes: string[]
+  issues: string[]
+  syncedAt: string
+}
+
+export interface LibraryWorkStatus {
+  found: boolean
+  author?: string
+  workName?: string
+  volumes: string[]
+  issues: string[]
+  syncedAt?: string
 }
 
 export interface ChaptersResponse {
@@ -728,6 +754,18 @@ export const api = {
   // ── Biblioteca "Meus Mangas" (pasta central = a mesma dos downloads) ──────────
   /** Lista o resumo de todas as obras encontradas na pasta central. */
   folderLibrary: () => req<LibraryManga[]>('/folder/library'),
+  /** Lista todas as obras EPUB sincronizadas no SQLite local. */
+  listLibrary: () => req<LibraryIndexEntry[]>('/library'),
+  /** Varre a pasta de downloads e reescreve o índice SQLite de volumes/capítulos. */
+  syncLibrary: () =>
+    req<LibrarySyncSummary>('/library/sync', { method: 'POST' }),
+  /** Consulta (somente no SQLite) quais volumes e capítulos de uma obra já estão baixados. */
+  libraryStatus: (title: string, titleEn?: string) => {
+    const q = new URLSearchParams()
+    if (title) q.set('title', title)
+    if (titleEn) q.set('titleEn', titleEn)
+    return req<LibraryWorkStatus>(`/library/status?${q.toString()}`)
+  },
   // ── Editor "Consertar da pasta" (pasta de mangá arbitrária no disco) ──────────
   /** Abre o seletor nativo e devolve a pasta escolhida ("" se cancelado). */
   folderPick: () =>

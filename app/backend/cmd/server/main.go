@@ -72,6 +72,7 @@ func main() {
 	folderEditor := usecase.NewFolderEditor(func(root string) usecase.EditStore {
 		return storage.New(root)
 	}, downloader, history)
+	librarySync := usecase.NewLibrarySync(settings.DownloadDir, history)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
@@ -104,6 +105,7 @@ func main() {
 		Editor:       editor,
 		FolderEditor: folderEditor,
 		Epub:         epubGen,
+		LibrarySync:  librarySync,
 		Mounts:       history,
 	})
 

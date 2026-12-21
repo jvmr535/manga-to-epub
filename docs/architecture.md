@@ -68,10 +68,11 @@ exact folder convention and the requested filename pattern:
 ```text
 <DownloadRoot>/
 └── <Author>/
-    ├── <MANGA TITLE> VOL.01/
-    │   └── <MANGA TITLE> VOL.01 - <Author>.epub
-    └── <MANGA TITLE> CAP.01/
-        └── <MANGA TITLE> CAP.01 - <Author>.epub
+    └── <Work Title (EN)>/
+        ├── Volumes/
+        │   └── <MANGA TITLE> VOL.01 - <Author>.epub
+        └── Issues/
+            └── <MANGA TITLE> CAP.01 - <Author>.epub
 ```
 
 Raw chapter images remain in `<DownloadRoot>/<Manga Title>/` alongside a

@@ -40,6 +40,8 @@ type Deps struct {
 	FolderEditor *usecase.FolderEditor
 	// Epub gera arquivos EPUB 3 (Kindle fixed-layout) por volume ou por capítulo.
 	Epub *usecase.EpubGenerator
+	// LibrarySync indexa em SQLite os volumes/capítulos EPUB já baixados.
+	LibrarySync *usecase.LibrarySync
 	// Mounts persiste as montagens de volumes da obra (sobrevivem a fechar o app).
 	Mounts MountStore
 }
@@ -129,6 +131,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/folder/tree/page/reorder", s.folderReorderPages)
 	s.mux.HandleFunc("POST /api/folder/tree/chapter/delete", s.folderDeleteChapter)
 	s.mux.HandleFunc("POST /api/folder/epub", s.exportFolderEpub)
+	s.mux.HandleFunc("GET /api/library", s.listLibrary)
+	s.mux.HandleFunc("POST /api/library/sync", s.syncLibrary)
+	s.mux.HandleFunc("GET /api/library/status", s.libraryStatus)
 	// Montagens salvas — persistência dos volumes montados na tela da obra.
 	s.mux.HandleFunc("GET /api/mounts", s.listMounts)
 	s.mux.HandleFunc("DELETE /api/mounts", s.clearMounts)
@@ -1045,6 +1050,49 @@ func (s *Server) exportJobEpub(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		writeUseErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// listLibrary returns all synced EPUB works stored in SQLite.
+func (s *Server) listLibrary(w http.ResponseWriter, r *http.Request) {
+	if s.deps.LibrarySync == nil {
+		writeJSON(w, http.StatusOK, []domain.LibraryIndexEntry{})
+		return
+	}
+	items, err := s.deps.LibrarySync.List()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+// syncLibrary re-scans the user's download folder and rewrites the SQLite index.
+func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
+	if s.deps.LibrarySync == nil {
+		writeError(w, http.StatusNotImplemented, "library sync unavailable")
+		return
+	}
+	res, err := s.deps.LibrarySync.Sync()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// libraryStatus returns the synced volumes/issues for a work from SQLite only.
+func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
+	if s.deps.LibrarySync == nil {
+		writeJSON(w, http.StatusOK, domain.LibraryWorkStatus{Volumes: []string{}, Issues: []string{}})
+		return
+	}
+	q := r.URL.Query()
+	res, err := s.deps.LibrarySync.Status(q.Get("titleEn"), q.Get("title"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

@@ -175,7 +175,16 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 		}
 	}
 	authorDir := g.cleanName(primaryAuthor)
-	outRoot := filepath.Join(libraryRoot, authorDir)
+	workTitle := tree.Manga
+	if meta != nil && strings.TrimSpace(meta.TitleEN) != "" {
+		workTitle = strings.TrimSpace(meta.TitleEN)
+	}
+	workDir := g.cleanName(workTitle)
+	bucketDir := "Volumes"
+	if mode == domain.EpubModeChapter {
+		bucketDir = "Issues"
+	}
+	outRoot := filepath.Join(libraryRoot, authorDir, workDir, bucketDir)
 
 	res := domain.EpubResult{
 		Dir:   outRoot,
@@ -234,10 +243,9 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 			return nil
 		}
 		cleanTitle := g.cleanName(title)
-		// Calibre layout: <LibraryRoot>/<Author>/<BookTitle>/<BookTitle> - <Author>.epub
-		bookDir := filepath.Join(outRoot, cleanTitle)
+		// Layout: <LibraryRoot>/<Author>/<Work (EN)>/<Volumes|Issues>/<Title> - <Author>.epub
 		fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
-		outPath := filepath.Join(bookDir, fileName)
+		outPath := filepath.Join(outRoot, fileName)
 
 		id := ""
 		if bookIDPrefix != "" {
@@ -266,7 +274,7 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 		if err := epub.WriteFile(outPath, cfg); err != nil {
 			return err
 		}
-		res.Files = append(res.Files, filepath.Join(cleanTitle, fileName))
+		res.Files = append(res.Files, fileName)
 		res.Count++
 		return nil
 	}
@@ -418,6 +426,52 @@ func extractFirstNumber(s string) string {
 		return strconv.FormatFloat(n, 'f', -1, 64)
 	}
 	return out
+}
+
+// CleanupTempVolume removes the temporary raw image subfolder for a volume after
+// its EPUB has been safely generated.
+func (g *EpubGenerator) CleanupTempVolume(title, volFolder string) {
+	if volFolder == "" {
+		return
+	}
+	tree, err := g.store.ScanManga(title)
+	if err != nil {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(tree.Root, volFolder))
+	g.removeMangaRootIfEmpty(tree.Root)
+}
+
+// CleanupTempLoose removes temporary loose chapter folders after their EPUB has
+// been safely generated.
+func (g *EpubGenerator) CleanupTempLoose(title string) {
+	tree, err := g.store.ScanManga(title)
+	if err != nil {
+		return
+	}
+	for _, ch := range tree.Loose {
+		_ = os.RemoveAll(filepath.Join(tree.Root, ch.Folder))
+	}
+	g.removeMangaRootIfEmpty(tree.Root)
+}
+
+// removeMangaRootIfEmpty deletes the temporary manga folder when no volume or
+// chapter directories remain (ignoring metadata.json and dotfiles).
+func (g *EpubGenerator) removeMangaRootIfEmpty(root string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() && !strings.HasPrefix(name, ".") {
+			return // ainda há volumes ou capítulos pendentes
+		}
+		if !e.IsDir() && name != metadataFileName && !strings.HasPrefix(name, ".") {
+			return // mantém qualquer arquivo inesperado do usuário
+		}
+	}
+	_ = os.RemoveAll(root)
 }
 
 func formatVolTag(seriesIdx, fallback string) string {

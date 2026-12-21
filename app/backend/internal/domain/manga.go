@@ -20,6 +20,7 @@ type Manga struct {
 	Tags        []string `json:"tags,omitempty"`
 	Publisher   string   `json:"publisher,omitempty"`
 	Language    string   `json:"language,omitempty"`
+	TitleEN     string   `json:"titleEn,omitempty"`
 }
 
 // Chapter is a normalized chapter within a manga.

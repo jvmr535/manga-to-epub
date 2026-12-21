@@ -337,6 +337,7 @@ func (a *Adapter) getBytesWithRetry(ctx context.Context, u string, attempts int)
 
 func (a *Adapter) toDomainManga(item mangaItem) domain.Manga {
 	title := pickLocalized(item.Attributes.Title)
+	titleEN := pickEnglishTitle(item.Attributes.Title, item.Attributes.AltTitles, title)
 	desc := pickLocalized(item.Attributes.Description)
 	if desc == "Sem título" {
 		desc = ""
@@ -396,7 +397,20 @@ func (a *Adapter) toDomainManga(item mangaItem) domain.Manga {
 		Tags:        tags,
 		Publisher:   "MangaDex",
 		Language:    "pt-BR",
+		TitleEN:     titleEN,
 	}
+}
+
+func pickEnglishTitle(title map[string]string, altTitles []map[string]string, fallback string) string {
+	if v := strings.TrimSpace(title["en"]); v != "" {
+		return v
+	}
+	for _, alt := range altTitles {
+		if v := strings.TrimSpace(alt["en"]); v != "" {
+			return v
+		}
+	}
+	return fallback
 }
 
 func pickLocalized(m map[string]string) string {
@@ -453,7 +467,8 @@ type mangaSingleResp struct {
 type mangaItem struct {
 	ID         string `json:"id"`
 	Attributes struct {
-		Title                  map[string]string `json:"title"`
+		Title                  map[string]string   `json:"title"`
+		AltTitles              []map[string]string `json:"altTitles"`
 		Description            map[string]string `json:"description"`
 		Status                 string            `json:"status"`
 		PublicationDemographic string            `json:"publicationDemographic"`

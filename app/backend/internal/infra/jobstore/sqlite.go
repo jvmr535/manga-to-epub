@@ -74,6 +74,10 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("cover edits schema: %w", err)
 	}
+	if _, err := db.Exec(libraryIndexSchema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("library index schema: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 

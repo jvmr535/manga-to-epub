@@ -5,8 +5,10 @@ import {
   ArrowLeft,
   ArrowUp,
   BookOpen,
+  CheckCircle2,
   Loader2,
   Pencil,
+  RefreshCw,
   Search,
   X,
 } from 'lucide-react'
@@ -17,6 +19,7 @@ import {
   type DownloadRequest,
   type EpubDirection,
   type EpubMode,
+  type LibraryWorkStatus,
   type VolumeInput,
 } from '~/api/client'
 import { ChapterList, sortChapters } from '~/components/ChapterList'
@@ -59,6 +62,8 @@ function ObraPage() {
   const [submitSessionError, setSubmitSessionError] = useState(false)
   const [epubMode, setEpubMode] = useState<EpubMode>('chapter')
   const [epubDirection, setEpubDirection] = useState<EpubDirection>('ltr')
+  const [libStatus, setLibStatus] = useState<LibraryWorkStatus | null>(null)
+  const [syncing, setSyncing] = useState(false)
   // null = sem override (usa o título original); string = título editado pelo usuário
   const [titleOverride, setTitleOverride] = useState<string | null>(null)
   // true quando o usuário edita o nome do mangá manualmente — impede que a
@@ -76,6 +81,35 @@ function ObraPage() {
   // nome do mangá que o usuário havia editado ao salvá-la — assim "Continuar
   // montagem" não volta ao título original da fonte. Usa o resumo (listMounts)
   // para não baixar as capas só para isso.
+  // Consulta somente o SQLite local para saber o que já foi baixado na pasta.
+  useEffect(() => {
+    if (!data) return
+    let alive = true
+    api
+      .libraryStatus(data.manga.title, data.manga.titleEn)
+      .then((st) => {
+        if (alive) setLibStatus(st)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [data])
+
+  async function handleSyncLibrary() {
+    if (!data || syncing) return
+    setSyncing(true)
+    try {
+      await api.syncLibrary()
+      const st = await api.libraryStatus(data.manga.title, data.manga.titleEn)
+      setLibStatus(st)
+    } catch {
+      // ignora silenciosamente; o status anterior permanece visível
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   // Só consulta /api/mounts depois que a lista de capítulos já carregou.
   useEffect(() => {
     if (!data) return
@@ -370,6 +404,26 @@ function ObraPage() {
               <BookOpen size={13} aria-hidden="true" />
               {sortedChapters.length} capítulos
             </span>
+            {libStatus?.found && (
+              <span className="flex items-center gap-1.5 rounded-md border border-emerald-700/40 bg-emerald-950/40 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-300">
+                <CheckCircle2 size={13} aria-hidden="true" />
+                {libStatus.volumes.length} vol · {libStatus.issues.length} cap baixados
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleSyncLibrary()}
+              disabled={syncing}
+              className="flex items-center gap-1.5 rounded-md border border-white/15 bg-white/[0.04] px-2.5 py-1 font-mono text-xs text-neutral-300 transition hover:border-white/30 hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
+              title="Reescanear a pasta de downloads e atualizar o registro local"
+            >
+              <RefreshCw
+                size={12}
+                className={syncing ? 'animate-spin' : ''}
+                aria-hidden="true"
+              />
+              {syncing ? 'Sincronizando…' : 'Sincronizar pasta'}
+            </button>
             {titleOverride !== null && titleOverride !== data.manga.title && (
               <button
                 type="button"

@@ -599,6 +599,8 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 				continue
 			}
 			allFiles = append(allFiles, res.Files...)
+			// EPUB gerado com sucesso: apaga a pasta temporária de imagens deste volume.
+			d.epubGen.CleanupTempVolume(j.Title, volFolder)
 		}
 	}
 	if hasLoose || len(vols) == 0 {
@@ -610,6 +612,8 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 			lastErr = err
 		} else {
 			allFiles = append(allFiles, res.Files...)
+			// EPUB gerado com sucesso: apaga as pastas temporárias dos capítulos soltos.
+			d.epubGen.CleanupTempLoose(j.Title)
 		}
 	}
 	if len(allFiles) > 0 {

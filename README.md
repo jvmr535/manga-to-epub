@@ -40,10 +40,13 @@ O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend 
    ```text
    Downloads/
    └── Nome do Autor/
-       ├── NOME DO MANGÁ VOL.01/
-       │   └── NOME DO MANGÁ VOL.01 - Nome do Autor.epub
-       └── NOME DO MANGÁ CAP.01/
-           └── NOME DO MANGÁ CAP.01 - Nome do Autor.epub
+       └── Nome da Obra (em inglês)/
+           ├── Volumes/
+           │   ├── NOME DO MANGÁ VOL.01 - Nome do Autor.epub
+           │   └── NOME DO MANGÁ VOL.02 - Nome do Autor.epub
+           └── Issues/
+               ├── NOME DO MANGÁ CAP.01 - Nome do Autor.epub
+               └── NOME DO MANGÁ CAP.02 - Nome do Autor.epub
    ```
 5. **Indicadores em tempo real e Biblioteca:**
    - Barra de progresso ao vivo em **Downloads** e badge compacto no cabeçalho global.

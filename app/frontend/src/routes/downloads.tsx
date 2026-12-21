@@ -286,14 +286,28 @@ function DownloadsPage() {
     [pendingJob?.jobId],
   )
 
-  // Status de cada volume pendente. Base: volumes já presentes na pasta central
-  // contam como "baixado" (mesmo de sessões passadas). Por cima, o estado da
+  // Consulta o índice SQLite local para saber quais volumes da obra pendente
+  // já foram baixados (mesmo após a limpeza das pastas temporárias de imagem).
+  const [syncRev, setSyncRev] = useState(0)
+  const { data: pendingLibStatus } = useAsync(
+    () =>
+      pending
+        ? api.libraryStatus(pending.title, pending.metadata?.titleEn)
+        : Promise.resolve(null),
+    [pending?.title, pending?.metadata?.titleEn, syncRev],
+  )
+
+  // Status de cada volume pendente. Base: volumes indexados no SQLite OU ainda
+  // presentes na pasta central contam como "baixado". Por cima, o estado da
   // sessão atual (baixando/falhou) prevalece para o que está em curso agora.
   const volumeStatuses = useMemo(() => {
     const m: Record<string, VolumeDlStatus> = {}
+    const indexedVols = new Set(pendingLibStatus?.volumes ?? [])
     for (const v of pending?.volumes ?? []) {
       const num = volumeNumber(v.name)
-      if (num != null && diskCovers[num]) m[v.name] = 'done'
+      if (num != null && (diskCovers[num] || indexedVols.has(String(num)))) {
+        m[v.name] = 'done'
+      }
     }
     for (const [name, jobId] of Object.entries(volumeJobs)) {
       const job = list.find((j) => j.jobId === jobId)
@@ -459,7 +473,7 @@ function DownloadsPage() {
   const downloadsColumn = (
     <div className="flex min-w-0 flex-col gap-5 lg:min-h-0 lg:flex-1">
       {/* Pasta de downloads */}
-      <DownloadFolderSection />
+      <DownloadFolderSection onSynced={() => setSyncRev((r) => r + 1)} />
 
       {error ? (
         isSessionError ? (
@@ -1314,9 +1328,11 @@ function DashboardHeader({
 
 // ── Seletor de pasta de downloads ─────────────────────────────────────────────
 
-function DownloadFolderSection() {
+function DownloadFolderSection({ onSynced }: { onSynced?: () => void }) {
   const { data, loading, reload } = useAsync(() => api.getSettings(), [])
   const [picking, setPicking] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
 
   async function handlePickFolder() {
@@ -1329,6 +1345,23 @@ function DownloadFolderSection() {
       setPickError(err instanceof Error ? err.message : String(err))
     } finally {
       setPicking(false)
+    }
+  }
+
+  async function handleSync() {
+    setSyncing(true)
+    setPickError(null)
+    setSyncMsg(null)
+    try {
+      const res = await api.syncLibrary()
+      setSyncMsg(
+        `Sincronizado: ${res.works} ${res.works === 1 ? 'obra' : 'obras'} · ${res.volumes} vol · ${res.issues} cap`,
+      )
+      onSynced?.()
+    } catch (err) {
+      setPickError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSyncing(false)
     }
   }
 
@@ -1347,10 +1380,24 @@ function DownloadFolderSection() {
           <span>Carregando…</span>
         </div>
       ) : (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <p className="min-w-0 flex-1 truncate rounded-lg border border-neutral-800 bg-neutral-950/60 px-3 py-2 font-mono text-xs text-neutral-300">
             {data?.downloadDir || '(não definida)'}
           </p>
+          <button
+            type="button"
+            onClick={() => void handleSync()}
+            disabled={syncing}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-700/50 bg-emerald-950/30 px-3 py-2 font-mono text-xs text-emerald-200 transition-colors hover:bg-emerald-950/60 disabled:opacity-50"
+            title="Reescanear a pasta e atualizar o índice local (SQLite)"
+          >
+            <RotateCw
+              size={12}
+              className={syncing ? 'animate-spin' : ''}
+              aria-hidden="true"
+            />
+            {syncing ? 'Sincronizando…' : 'Sincronizar'}
+          </button>
           <button
             type="button"
             onClick={() => void handlePickFolder()}
@@ -1362,18 +1409,15 @@ function DownloadFolderSection() {
         </div>
       )}
 
+      {syncMsg && (
+        <p className="mt-2 font-mono text-xs text-emerald-400">{syncMsg}</p>
+      )}
       {pickError && (
         <p className="mt-2 font-mono text-xs text-red-400">{pickError}</p>
       )}
       <p className="mt-2 font-mono text-[10px] text-neutral-700">
-        Padrão: pasta Downloads do sistema. É também sua biblioteca em{' '}
-        <Link
-          to="/pasta"
-          className="underline underline-offset-2 transition-colors hover:text-neutral-400"
-        >
-          Meus Mangas
-        </Link>
-        .
+        Padrão: pasta Downloads do sistema. Clique em Sincronizar sempre que
+        mudar arquivos manualmente.
       </p>
     </div>
   )
