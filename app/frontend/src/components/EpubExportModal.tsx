@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { BookOpen, CheckCircle2, FileText, Layers, Loader2, X } from 'lucide-react'
+import { BookOpen, CheckCircle2, Loader2, X } from 'lucide-react'
 import type { EpubDirection, EpubMode, EpubResult } from '~/api/client'
 
 interface EpubExportModalProps {
@@ -19,8 +19,8 @@ export function EpubExportModal({
   onExport,
   onClose,
 }: EpubExportModalProps) {
-  const [mode, setMode] = useState<EpubMode>('volume')
-  const [direction, setDirection] = useState<EpubDirection>('ltr')
+  const mode: EpubMode = volumeCount === 0 ? 'chapter' : 'volume'
+  const direction: EpubDirection = 'ltr'
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<EpubResult | null>(null)
@@ -78,84 +78,11 @@ export function EpubExportModal({
           </button>
         </div>
 
-        {/* Agrupamento */}
-        <div className="space-y-2">
-          <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-            Agrupamento dos arquivos
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setMode('volume')}
-              disabled={loading}
-              className={`flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors ${
-                mode === 'volume'
-                  ? 'border-amber-500/60 bg-amber-950/30 text-neutral-100'
-                  : 'border-neutral-800 bg-neutral-900/50 text-neutral-400 hover:border-neutral-700 hover:text-neutral-200'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <Layers size={13} aria-hidden="true" />
-                Por Volume
-              </div>
-              <span className="text-[11px] leading-snug text-neutral-500">
-                {volumeCount === 0
-                  ? 'Junta todos os capítulos em 1 EPUB'
-                  : '1 EPUB por volume com índice de capítulos'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('chapter')}
-              disabled={loading}
-              className={`flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors ${
-                mode === 'chapter'
-                  ? 'border-amber-500/60 bg-amber-950/30 text-neutral-100'
-                  : 'border-neutral-800 bg-neutral-900/50 text-neutral-400 hover:border-neutral-700 hover:text-neutral-200'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <FileText size={13} aria-hidden="true" />
-                Por Capítulo
-              </div>
-              <span className="text-[11px] leading-snug text-neutral-500">
-                1 arquivo EPUB individual para cada capítulo
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* Sentido de leitura */}
-        <div className="space-y-2">
-          <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-            Sentido de leitura
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setDirection('rtl')}
-              disabled={loading}
-              className={`rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                direction === 'rtl'
-                  ? 'border-amber-500/60 bg-amber-950/30 text-neutral-100'
-                  : 'border-neutral-800 bg-neutral-900/50 text-neutral-400 hover:border-neutral-700 hover:text-neutral-200'
-              }`}
-            >
-              ← Direita p/ Esquerda (Mangá)
-            </button>
-            <button
-              type="button"
-              onClick={() => setDirection('ltr')}
-              disabled={loading}
-              className={`rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                direction === 'ltr'
-                  ? 'border-amber-500/60 bg-amber-950/30 text-neutral-100'
-                  : 'border-neutral-800 bg-neutral-900/50 text-neutral-400 hover:border-neutral-700 hover:text-neutral-200'
-              }`}
-            >
-              Esquerda p/ Direita (HQ) →
-            </button>
-          </div>
+        {/* Resumo fixo */}
+        <div className="rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-2.5 text-xs text-neutral-400">
+          {mode === 'volume'
+            ? 'Gera 1 arquivo EPUB por volume (leitura esquerda → direita).'
+            : 'Gera 1 arquivo EPUB por capítulo (leitura esquerda → direita).'}
         </div>
 
         {/* Erro */}

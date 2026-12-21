@@ -159,8 +159,7 @@ function DownloadsPage() {
   // SQLite). Mexer aqui reflete lá e vice-versa; prevalece a última escolha.
   const nameFormat = useVolumeFormat()
   // Preferência de geração automática de EPUB para downloads de volumes pendentes.
-  const [epubMode, setEpubMode] = useState<EpubMode>('volume')
-  const [epubDirection, setEpubDirection] = useState<EpubDirection>('ltr')
+  // Estado de carregamento ao enviar para download
 
   // Consome a seleção pendente uma vez, ao montar a tela, já reaplicando o formato
   // persistido aos nomes dos volumes (mantém a paridade com a aba de montagem).
@@ -459,8 +458,8 @@ function DownloadsPage() {
       order: pending.order,
       chapters: vols.flatMap((v) => v.chapters),
       volumes: vols,
-      epubMode,
-      epubDirection,
+      epubMode: 'volume',
+      epubDirection: 'ltr',
       metadata: pending.metadata,
     }
     try {
@@ -640,37 +639,6 @@ function DownloadsPage() {
           <div className="grid gap-6 lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:items-stretch">
             {/* Esquerda: seleção de volumes recém-montados */}
             <div className="flex min-h-0 flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-900/40 bg-amber-950/20 px-3 py-2 text-xs">
-                <BookOpen
-                  size={14}
-                  className="shrink-0 text-amber-400"
-                  aria-hidden="true"
-                />
-                <span className="font-medium text-amber-200">EPUB:</span>
-                <select
-                  value={epubMode}
-                  onChange={(e) => setEpubMode(e.target.value as EpubMode)}
-                  className="rounded border border-amber-800/60 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 focus:border-amber-500 focus:outline-none"
-                  aria-label="Agrupamento do EPUB"
-                >
-                  <option value="volume">1 EPUB por volume</option>
-                  <option value="chapter">1 EPUB por capítulo</option>
-                  <option value="none">Só imagens (JPG)</option>
-                </select>
-                {epubMode !== 'none' && (
-                  <select
-                    value={epubDirection}
-                    onChange={(e) =>
-                      setEpubDirection(e.target.value as EpubDirection)
-                    }
-                    className="rounded border border-amber-800/60 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 focus:border-amber-500 focus:outline-none"
-                    aria-label="Sentido de leitura no Kindle"
-                  >
-                    <option value="rtl">Mangá (D → E)</option>
-                    <option value="ltr">HQ/Webtoon (E → D)</option>
-                  </select>
-                )}
-              </div>
               <div className="flex min-h-0 flex-1 flex-col">
                 <PendingVolumesPanel
                   pending={pending}

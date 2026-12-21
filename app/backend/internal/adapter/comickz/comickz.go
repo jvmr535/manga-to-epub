@@ -85,8 +85,8 @@ func (a *Adapter) Search(ctx context.Context, query string) ([]domain.Manga, err
 		return nil, err
 	}
 
-	var matched []domain.Manga
-	var all []domain.Manga
+	matched := make([]domain.Manga, 0)
+	all := make([]domain.Manga, 0)
 	for _, it := range resp.Data {
 		m := a.searchItemToManga(it, lang)
 		all = append(all, m)

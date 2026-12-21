@@ -1,10 +1,6 @@
-import {
-  ErrorComponent,
-  Link,
-  useLocation,
-  useRouter,
-} from '@tanstack/react-router'
+import { Link, useLocation, useRouter } from '@tanstack/react-router'
 import type { ErrorComponentProps } from '@tanstack/react-router'
+import { RotateCcw } from 'lucide-react'
 
 export function DefaultCatchBoundary({ error }: ErrorComponentProps) {
   const router = useRouter()
@@ -15,34 +11,47 @@ export function DefaultCatchBoundary({ error }: ErrorComponentProps) {
   console.error('DefaultCatchBoundary Error:', error)
 
   return (
-    <div className="min-w-0 flex-1 p-4 flex flex-col items-center justify-center gap-6">
-      <ErrorComponent error={error} />
-      <div className="flex gap-2 items-center flex-wrap">
+    <div className="flex flex-1 flex-col items-center justify-center gap-6 px-4 py-16 text-center">
+      <div className="space-y-2">
+        <span className="inline-block rounded-md border border-[#e0483e]/40 bg-[#e0483e]/12 px-2.5 py-0.5 text-[11px] font-bold tracking-[0.2em] text-[#e0483e] uppercase">
+          Ops
+        </span>
+        <h2 className="text-2xl font-black tracking-tight text-[#f6f0e4]">
+          Algo deu errado por aqui
+        </h2>
+        <p className="mx-auto max-w-sm text-sm text-[#9c938a]">
+          Não foi possível carregar esta página agora. Tente novamente ou volte
+          para o início.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2.5">
         <button
+          type="button"
           onClick={() => {
-            router.invalidate()
+            void router.invalidate()
           }}
-          className={`px-2 py-1 bg-gray-600 dark:bg-gray-700 rounded-sm text-white uppercase font-extrabold`}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#e0483e] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#c93c33]"
         >
-          Try Again
+          <RotateCcw size={13} aria-hidden="true" />
+          Tentar novamente
         </button>
         {isRoot ? (
           <Link
             to="/"
-            className={`px-2 py-1 bg-gray-600 dark:bg-gray-700 rounded-sm text-white uppercase font-extrabold`}
+            className="rounded-lg border border-white/15 bg-white/[0.04] px-4 py-2 text-xs font-semibold text-[#c9c0b5] transition hover:border-white/30 hover:text-white"
           >
-            Home
+            Início
           </Link>
         ) : (
           <Link
             to="/"
-            className={`px-2 py-1 bg-gray-600 dark:bg-gray-700 rounded-sm text-white uppercase font-extrabold`}
+            className="rounded-lg border border-white/15 bg-white/[0.04] px-4 py-2 text-xs font-semibold text-[#c9c0b5] transition hover:border-white/30 hover:text-white"
             onClick={(e) => {
               e.preventDefault()
               window.history.back()
             }}
           >
-            Go Back
+            Voltar
           </Link>
         )}
       </div>

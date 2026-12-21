@@ -109,14 +109,16 @@ function SearchPage() {
       setLoading(true)
       setError(null)
       try {
-        const r = await api.search(activeSource, q, activeLang)
+        const rawRes = await api.search(activeSource, q, activeLang)
+        const r = Array.isArray(rawRes) ? rawRes : []
         if (id !== reqId.current) return
         cache.current.set(key, r)
         setResults(r)
         setSearched(true)
       } catch (err) {
         if (id !== reqId.current) return
-        setError(err instanceof Error ? err.message : String(err))
+        console.error('Erro na busca:', err)
+        setError('Busca não encontrada')
         setResults([])
         setSearched(true)
       } finally {
@@ -369,23 +371,19 @@ function SearchPage() {
         {/* Grade de resultados estilo prateleira de volumes (tankōbon) */}
         {hasResults && (
           <div className="mt-10 w-full">
-            {error ? (
-              <div className="mx-auto max-w-md rounded-xl border-2 border-[#e0483e]/50 bg-[#e0483e]/10 px-4 py-3 text-center text-sm text-[#ffb0aa]">
-                {error}
-              </div>
-            ) : results.length === 0 && !loading ? (
+            {(error || (results.length === 0 && !loading)) ? (
               <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-white/15 px-4 py-14 text-center">
                 <BookOpen
                   size={26}
                   className="text-[#7c746c]"
                   aria-hidden="true"
                 />
-                <p className="text-sm text-[#9c938a]">
-                  Nenhum mangá encontrado para “{query.trim()}” no{' '}
-                  <span className="font-semibold text-[#f6f0e4]">
-                    {source === 'comickz' ? 'ComickZ' : 'MangaDex'}
-                  </span>
-                  .
+                <p className="text-sm font-semibold text-[#f6f0e4]">
+                  Busca não encontrada
+                </p>
+                <p className="text-xs text-[#9c938a]">
+                  Não encontramos “{query.trim()}” no{' '}
+                  {source === 'comickz' ? 'ComickZ' : 'MangaDex'}.
                 </p>
                 {source === 'mangadex' && (
                   <button

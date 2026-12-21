@@ -188,9 +188,10 @@ React 19 + TanStack Start SPA (`:3000`) with a manga-editorial visual identity
   results.
 - **`/obra/$source/$slug`** — Chapter list, dynamic `Fonte: ...` badge,
   `PT-BR` / `EN` selector, SQLite download status badge + `Sincronizar pasta`,
-  `VolumeBuilder` (accurately counts official volumes and true loose chapters
-  `!c.volume`, with one-click `Baixar N capítulos avulsos (Issues)`), and EPUB
-  mode/direction (`ltr` default / `rtl`).
+  and `VolumeBuilder` (accurately counts official volumes and true loose
+  chapters `!c.volume`, with one-click `Baixar N capítulos avulsos (Issues)`).
+  Output is always fixed to **EPUB 3 (`ltr`)**: per-volume when downloading
+  volumes, per-chapter when downloading chapters.
 - **`/downloads`** — Live active download banner (with clickable manga link),
   real-time error panel, volume selection checkboxes (`Selecionar todos` +
   individual checkboxes + `Baixar selecionados` / `Baixar todos`), accurate

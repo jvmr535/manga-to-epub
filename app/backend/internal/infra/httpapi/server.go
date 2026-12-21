@@ -944,15 +944,13 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	epubMode := req.EpubMode
-	epubDir := req.EpubDirection
-	if epubMode == "" && s.deps.Settings != nil {
-		es := s.deps.Settings.EpubSettings()
-		if es.AutoGenerate {
-			epubMode = es.Mode
-			epubDir = es.Direction
-		}
+	// Sempre gera EPUB: por volume quando há volumes, por capítulo caso contrário.
+	// Direção de leitura é sempre esquerda → direita (LTR).
+	epubMode := domain.EpubModeChapter
+	if len(req.Volumes) > 0 {
+		epubMode = domain.EpubModeVolume
 	}
+	epubDir := domain.EpubDirectionLTR
 	dr := usecase.DownloadRequest{
 		Source:        req.Source,
 		Slug:          req.Slug,
@@ -1110,9 +1108,13 @@ func (s *Server) exportJobEpub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	mode := req.Mode
+	if mode != domain.EpubModeVolume && mode != domain.EpubModeChapter {
+		mode = domain.EpubModeVolume
+	}
 	res, err := s.deps.Epub.ExportJob(r.PathValue("id"), domain.EpubExportOptions{
-		Mode:      req.Mode,
-		Direction: req.Direction,
+		Mode:      mode,
+		Direction: domain.EpubDirectionLTR,
 		Volume:    req.Volume,
 		Chapter:   req.Chapter,
 	})
@@ -1177,9 +1179,13 @@ func (s *Server) exportFolderEpub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	mode := req.Mode
+	if mode != domain.EpubModeVolume && mode != domain.EpubModeChapter {
+		mode = domain.EpubModeVolume
+	}
 	res, err := s.deps.Epub.ExportFolder(req.Path, domain.EpubExportOptions{
-		Mode:      req.Mode,
-		Direction: req.Direction,
+		Mode:      mode,
+		Direction: domain.EpubDirectionLTR,
 		Volume:    req.Volume,
 		Chapter:   req.Chapter,
 	})
