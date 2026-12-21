@@ -245,7 +245,11 @@ function ObraPage() {
     setFilter('')
   }
 
-  async function submitDownload(chapters: Chapter[], volumes?: VolumeInput[]) {
+  async function submitDownload(
+    chapters: Chapter[],
+    volumes?: VolumeInput[],
+    modeOverride?: EpubMode,
+  ) {
     if (!data) return
     setSubmitting(true)
     setSubmitError(null)
@@ -262,7 +266,7 @@ function ObraPage() {
           url: c.url,
           title: c.title,
         })),
-        epubMode,
+        epubMode: modeOverride ?? epubMode,
         epubDirection,
         metadata: data.manga,
       }
@@ -717,6 +721,9 @@ function ObraPage() {
           chapters={sortedChapters}
           submitting={submitting}
           onDownload={handleVolumeDownload}
+          onDownloadLoose={(loose) => {
+            void submitDownload(loose, undefined, 'chapter')
+          }}
           source={source}
           slug={slug}
           title={titleOverride ?? data.manga.title}

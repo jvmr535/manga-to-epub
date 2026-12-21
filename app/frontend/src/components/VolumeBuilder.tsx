@@ -98,6 +98,8 @@ interface VolumeBuilderProps {
   chapters: Chapter[]
   submitting: boolean
   onDownload: (volumes: VolumeInput[], allChapters: Chapter[]) => void
+  /** Opcional: envia capítulos sem volume (avulsos) direto para Issues/ como EPUB por capítulo. */
+  onDownloadLoose?: (chapters: Chapter[]) => void
   /** Identificação da obra — usada para persistir a montagem (source+slug). */
   source: string
   slug: string
@@ -111,6 +113,7 @@ export function VolumeBuilder({
   chapters,
   submitting,
   onDownload,
+  onDownloadLoose,
   source,
   slug,
   title,
@@ -1163,11 +1166,24 @@ export function VolumeBuilder({
                   ? 'Enviando…'
                   : `Revisar e baixar (${volumes.length} ${volumes.length === 1 ? 'volume' : 'volumes'})`}
               </button>
-              {unassigned.length > 0 && volumes.length > 0 && (
-                <p className="text-xs text-amber-400">
-                  {unassigned.length} sem volume não{' '}
-                  {unassigned.length !== 1 ? 'serão baixados' : 'será baixado'}.
-                </p>
+              {unassigned.length > 0 && (
+                onDownloadLoose ? (
+                  <button
+                    type="button"
+                    onClick={() => onDownloadLoose(unassigned)}
+                    disabled={submitting}
+                    className="flex items-center gap-1.5 rounded-xl border border-[#e0483e]/50 bg-[#e0483e]/15 px-4 py-2 text-xs font-semibold text-[#ffb0aa] transition hover:bg-[#e0483e]/25 disabled:opacity-50"
+                  >
+                    Baixar {unassigned.length} avulso{unassigned.length !== 1 ? 's' : ''} (Issues)
+                  </button>
+                ) : (
+                  volumes.length > 0 && (
+                    <p className="text-xs text-amber-400">
+                      {unassigned.length} sem volume não{' '}
+                      {unassigned.length !== 1 ? 'serão baixados' : 'será baixado'}.
+                    </p>
+                  )
+                )
               )}
               <button
                 type="button"
@@ -1194,11 +1210,25 @@ export function VolumeBuilder({
             ? 'Enviando…'
             : `Revisar e baixar (${volumes.length} ${volumes.length === 1 ? 'volume' : 'volumes'})`}
         </button>
-        {unassigned.length > 0 && volumes.length > 0 && (
-          <p className="text-xs text-amber-400">
-            {unassigned.length} capítulo{unassigned.length !== 1 ? 's' : ''} sem
-            volume não{unassigned.length !== 1 ? ' serão baixados' : ' será baixado'}.
-          </p>
+        {unassigned.length > 0 && (
+          onDownloadLoose ? (
+            <button
+              type="button"
+              onClick={() => onDownloadLoose(unassigned)}
+              disabled={submitting}
+              className="flex items-center gap-2 rounded-xl border border-[#e0483e]/50 bg-[#e0483e]/15 px-5 py-2.5 text-sm font-semibold text-[#ffb0aa] transition hover:bg-[#e0483e]/25 disabled:opacity-50"
+            >
+              Baixar {unassigned.length}{' '}
+              {unassigned.length === 1 ? 'capítulo avulso' : 'capítulos avulsos'} (Issues)
+            </button>
+          ) : (
+            volumes.length > 0 && (
+              <p className="text-xs text-amber-400">
+                {unassigned.length} capítulo{unassigned.length !== 1 ? 's' : ''} sem
+                volume não{unassigned.length !== 1 ? ' serão baixados' : ' será baixado'}.
+              </p>
+            )
+          )
         )}
       </div>
 
