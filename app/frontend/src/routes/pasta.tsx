@@ -263,9 +263,31 @@ function BibliotecaPage() {
   )
 }
 
+function findMissingInts(nums: string[]): number[] {
+  const ints = Array.from(
+    new Set(
+      nums
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0),
+    ),
+  ).sort((a, b) => a - b)
+  if (ints.length < 2) return []
+  const present = new Set(ints)
+  const missing: number[] = []
+  for (let i = ints[0]; i <= ints[ints.length - 1]; i++) {
+    if (!present.has(i)) missing.push(i)
+  }
+  return missing
+}
+
 function LibraryCard({ item }: { item: LibraryIndexEntry }) {
+  const missingVols = findMissingInts(item.volumes)
   return (
-    <div className="flex flex-col justify-between gap-4 rounded-xl border-2 border-white/12 bg-[#15131a] p-4 shadow-[4px_4px_0px_rgba(0,0,0,0.4)] transition hover:border-[#f6f0e4]/40">
+    <div
+      className={`flex flex-col justify-between gap-4 rounded-xl border-2 bg-[#15131a] p-4 shadow-[4px_4px_0px_rgba(0,0,0,0.4)] transition hover:border-[#f6f0e4]/40 ${
+        missingVols.length > 0 ? 'border-[#e0483e]/60' : 'border-white/12'
+      }`}
+    >
       <div className="space-y-1">
         <p className="text-[11px] font-bold tracking-[0.14em] text-[#e0483e] uppercase">
           {item.author}
@@ -285,6 +307,21 @@ function LibraryCard({ item }: { item: LibraryIndexEntry }) {
             </span>
             <span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-[#f6f0e4]">
               {formatRange(item.volumes, 'VOL.')}
+            </span>
+          </div>
+        )}
+        {missingVols.length > 0 && (
+          <div className="flex items-start gap-1.5 rounded-lg border border-[#e0483e]/40 bg-[#e0483e]/10 px-2.5 py-1.5 text-[11px] text-[#ffb0aa]">
+            <AlertTriangle
+              size={12}
+              className="mt-0.5 shrink-0 text-[#e0483e]"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">
+              Faltando:{' '}
+              <span className="font-mono font-semibold text-white">
+                VOL. {missingVols.join(', ')}
+              </span>
             </span>
           </div>
         )}

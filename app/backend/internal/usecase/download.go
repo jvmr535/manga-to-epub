@@ -133,8 +133,8 @@ func NewDownloader(reg SourceRegistry, store PageSaver, bus *EventBus, opts ...O
 		bus:         bus,
 		now:         time.Now,
 		delay:       func() time.Duration { return 0 },
-		volumeDelay: 15 * time.Second,
-		maxWorkers:  2,
+		volumeDelay: 0,
+		maxWorkers:  3,
 		jobs:        map[string]*domain.Job{},
 		cancels:     map[string]context.CancelFunc{},
 	}
@@ -382,6 +382,10 @@ func (d *Downloader) Remove(id string) error {
 // desistir e marcar falha. Evita um job eternamente preso se o bloqueio nunca sai.
 const maxBlockWaits = 12
 
+// maxChapterRetries define quantas vezes um capítulo com erro volta para a fila
+// antes de ser marcado como falha definitiva (2 retries = até 3 tentativas).
+const maxChapterRetries = 2
+
 func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job) {
 	d.setJobStatus(job.ID, domain.StatusRunning)
 
@@ -410,6 +414,76 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 	isChapterMode := job.EpubMode == domain.EpubModeChapter
 	failed := false
 
+	var (
+		deferredMu sync.Mutex
+		deferred   []int
+	)
+
+	retryDelayFor := func(err error) time.Duration {
+		if err != nil && strings.Contains(err.Error(), "429") {
+			return 30 * time.Second
+		}
+		return 20 * time.Second
+	}
+
+	runWithRetry := func(i int, allowDefer bool) bool {
+		for attempt := 0; attempt <= maxChapterRetries; attempt++ {
+			if ctx.Err() != nil {
+				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.persist(job.ID)
+				return false
+			}
+			if !d.acquire(ctx) {
+				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.persist(job.ID)
+				return false
+			}
+			err := d.runChapter(ctx, src, job, i)
+			d.release()
+			if err == nil {
+				d.markChapterDone(job.ID, i)
+				d.persist(job.ID)
+				d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
+					ChapterNumber: job.Tasks[i].Chapter.Number})
+				return true
+			}
+			if d.gate != nil {
+				d.gate.Record(err)
+			}
+			wait := retryDelayFor(err)
+			if attempt < maxChapterRetries && ctx.Err() == nil {
+				// 429 → aguarda 30s; outros erros → aguarda 20s antes de tentar de novo.
+				msg := fmt.Sprintf("erro na tentativa %d/%d — aguardando %ds para tentar de novo (%v)",
+					attempt+1, maxChapterRetries+1, int(wait.Seconds()), err)
+				fmt.Printf("[download] job=%s cap=%s retry: %s\n", job.ID, job.Tasks[i].Chapter.Number, msg)
+				d.setTaskStatus(job.ID, i, domain.StatusQueued, msg)
+				d.persist(job.ID)
+				d.bus.Publish(domain.Event{Type: domain.EventChapterStart, JobID: job.ID,
+					ChapterNumber: job.Tasks[i].Chapter.Number, Status: domain.StatusQueued, Message: msg})
+				d.pause(ctx, wait)
+				continue
+			}
+			if allowDefer && ctx.Err() == nil {
+				// Após esgotar as 3 tentativas, move para a fila final de repescagem.
+				msg := fmt.Sprintf("adiado para a fila final após %d tentativas (%v)", maxChapterRetries+1, err)
+				fmt.Printf("[download] job=%s cap=%s deferred: %s\n", job.ID, job.Tasks[i].Chapter.Number, msg)
+				d.setTaskStatus(job.ID, i, domain.StatusQueued, msg)
+				d.persist(job.ID)
+				deferredMu.Lock()
+				deferred = append(deferred, i)
+				deferredMu.Unlock()
+				return true // será reavaliado na repescagem final
+			}
+			fmt.Printf("[download] job=%s cap=%s error: %v\n", job.ID, job.Tasks[i].Chapter.Number, err)
+			d.setTaskStatus(job.ID, i, domain.StatusFailed, err.Error())
+			d.persist(job.ID)
+			d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
+				ChapterNumber: job.Tasks[i].Chapter.Number, Message: err.Error()})
+			return false
+		}
+		return false
+	}
+
 	for gi, grp := range groups {
 		if ctx.Err() != nil {
 			for _, i := range grp.indices {
@@ -419,7 +493,7 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 			continue
 		}
 
-		// Respeita intervalo entre volumes (15s padrão).
+		// Respeita intervalo entre volumes se configurado.
 		if grp.volume != "" && d.volumeDelay > 0 {
 			if gi > 0 {
 				d.pause(ctx, d.volumeDelay)
@@ -435,7 +509,6 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 		}
 
 		if isChapterMode || grp.volume == "" {
-			// Sequencial com pausa de 5s entre capítulos.
 			for ci, i := range grp.indices {
 				if ctx.Err() != nil {
 					d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
@@ -445,32 +518,11 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 				if ci > 0 {
 					d.pause(ctx, d.delay())
 				}
-				if !d.acquire(ctx) {
-					d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
-					d.persist(job.ID)
-					continue
-				}
-				err := d.runChapter(ctx, src, job, i)
-				d.release()
-				if err != nil {
-					if d.gate != nil {
-						d.gate.Record(err)
-					}
+				if !runWithRetry(i, true) && ctx.Err() == nil {
 					failed = true
-					fmt.Printf("[download] job=%s cap=%s error: %v\n", job.ID, job.Tasks[i].Chapter.Number, err)
-					d.setTaskStatus(job.ID, i, domain.StatusFailed, err.Error())
-					d.persist(job.ID)
-					d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
-						ChapterNumber: job.Tasks[i].Chapter.Number, Message: err.Error()})
-					continue
 				}
-				d.markChapterDone(job.ID, i)
-				d.persist(job.ID)
-				d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
-					ChapterNumber: job.Tasks[i].Chapter.Number})
 			}
 		} else {
-			// Volume: baixa capítulos deste volume em paralelo.
 			workers := d.maxWorkers
 			if workers <= 0 {
 				workers = 1
@@ -493,36 +545,11 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 				go func() {
 					defer wg.Done()
 					for i := range ch {
-						if ctx.Err() != nil {
-							d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
-							d.persist(job.ID)
-							continue
-						}
-						if !d.acquire(ctx) {
-							d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
-							d.persist(job.ID)
-							continue
-						}
-						err := d.runChapter(ctx, src, job, i)
-						d.release()
-						if err != nil {
-							if d.gate != nil {
-								d.gate.Record(err)
-							}
+						if !runWithRetry(i, true) && ctx.Err() == nil {
 							failMu.Lock()
 							failed = true
 							failMu.Unlock()
-							fmt.Printf("[download] job=%s cap=%s error: %v\n", job.ID, job.Tasks[i].Chapter.Number, err)
-							d.setTaskStatus(job.ID, i, domain.StatusFailed, err.Error())
-							d.persist(job.ID)
-							d.bus.Publish(domain.Event{Type: domain.EventError, JobID: job.ID,
-								ChapterNumber: job.Tasks[i].Chapter.Number, Message: err.Error()})
-							continue
 						}
-						d.markChapterDone(job.ID, i)
-						d.persist(job.ID)
-						d.bus.Publish(domain.Event{Type: domain.EventChapterDone, JobID: job.ID,
-							ChapterNumber: job.Tasks[i].Chapter.Number})
 					}
 				}()
 			}
@@ -533,6 +560,23 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 			d.mu.Lock()
 			d.lastVolDone = d.now()
 			d.mu.Unlock()
+		}
+	}
+
+	// Repescagem final: tenta novamente, um por um, todos os capítulos que falharam
+	// nas 3 tentativas da fila principal.
+	if len(deferred) > 0 && ctx.Err() == nil {
+		fmt.Printf("[download] job=%s iniciando repescagem de %d capítulo(s) adiado(s)\n", job.ID, len(deferred))
+		d.pause(ctx, 20*time.Second)
+		for _, i := range deferred {
+			if ctx.Err() != nil {
+				d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
+				d.persist(job.ID)
+				continue
+			}
+			if !runWithRetry(i, false) && ctx.Err() == nil {
+				failed = true
+			}
 		}
 	}
 

@@ -85,10 +85,10 @@ type ChapterProgress = { page: number; totalPages: number }
 type LiveProgress = Record<string, Record<string, ChapterProgress>>
 type FilterMode = 'all' | 'active' | 'done'
 
-// Estado de download de um volume pendente, derivado do job que o baixa:
-// idle = ainda não baixado · downloading = na fila/baixando · done = concluído ·
-// failed = falhou/cancelado (dá para tentar de novo).
-type VolumeDlStatus = 'idle' | 'downloading' | 'done' | 'failed'
+// Estado de download de um volume pendente, derivado do job e das tasks reais:
+// idle = ainda não baixado · queued = na fila · downloading = baixando agora ·
+// done = concluído · failed = falhou/cancelado (dá para tentar de novo).
+type VolumeDlStatus = 'idle' | 'queued' | 'downloading' | 'done' | 'failed'
 
 // Número do volume → URL da capa real no disco (1ª página do 1º capítulo). Lê a
 // árvore da pasta central de um job do mangá; como a árvore traz TODOS os volumes
@@ -297,32 +297,72 @@ function DownloadsPage() {
     [pending?.title, pending?.metadata?.titleEn, syncRev],
   )
 
-  // Status de cada volume pendente. Base: volumes indexados no SQLite OU ainda
-  // presentes na pasta central contam como "baixado". Por cima, o estado da
-  // sessão atual (baixando/falhou) prevalece para o que está em curso agora.
+  // Detalhes completos dos jobs ativos desta sessão (para diferenciar qual
+  // volume está REALMENTE "Baixando" agora vs quais ainda estão "Na fila").
+  const activeJobIds = useMemo(
+    () => Array.from(new Set(Object.values(volumeJobs))),
+    [volumeJobs],
+  )
+  const { data: volumeJobDetails } = useAsync(async () => {
+    const out: Record<string, ChapterTask[]> = {}
+    await Promise.all(
+      activeJobIds.map(async (id) => {
+        try {
+          const d = await api.getJob(id)
+          out[id] = d.tasks
+        } catch {
+          // ignora se o job foi removido
+        }
+      }),
+    )
+    return out
+  }, [activeJobIds.join(','), listTick])
+
+  // Status de cada volume pendente. Se a obra já está sincronizada no SQLite
+  // (a verdade real de <Autor>/<Obra>/Volumes/*.epub), o índice SQLite manda —
+  // evitando que pastas temporárias de imagem antigas marquem volumes faltantes
+  // como "baixados". Sem sync ainda, usa diskCovers como fallback.
   const volumeStatuses = useMemo(() => {
     const m: Record<string, VolumeDlStatus> = {}
+    const hasSynced = Boolean(pendingLibStatus?.found)
     const indexedVols = new Set(pendingLibStatus?.volumes ?? [])
     for (const v of pending?.volumes ?? []) {
       const num = volumeNumber(v.name)
-      if (num != null && (diskCovers[num] || indexedVols.has(String(num)))) {
+      if (num == null) continue
+      const isDone = hasSynced
+        ? indexedVols.has(String(num))
+        : Boolean(diskCovers[num])
+      if (isDone) {
         m[v.name] = 'done'
       }
     }
     for (const [name, jobId] of Object.entries(volumeJobs)) {
+      const tasks = volumeJobDetails?.[jobId]?.filter((t) => t.volume === name)
+      if (tasks && tasks.length > 0) {
+        if (tasks.some((t) => t.status === 'running')) {
+          m[name] = 'downloading'
+        } else if (tasks.every((t) => t.status === 'completed')) {
+          m[name] = 'done'
+        } else if (tasks.some((t) => t.status === 'failed' || t.status === 'canceled')) {
+          m[name] = 'failed'
+        } else if (tasks.some((t) => t.status === 'queued')) {
+          m[name] = 'queued'
+        }
+        continue
+      }
       const job = list.find((j) => j.jobId === jobId)
       if (!job) {
-        m[name] = 'downloading'
+        m[name] = 'queued'
       } else if (job.status === 'completed') {
         m[name] = 'done'
       } else if (job.status === 'failed' || job.status === 'canceled') {
         m[name] = 'failed'
       } else {
-        m[name] = 'downloading'
+        m[name] = 'queued'
       }
     }
     return m
-  }, [volumeJobs, list, pending, diskCovers])
+  }, [volumeJobs, volumeJobDetails, list, pending, diskCovers, pendingLibStatus])
 
   async function cancel(id: string) {
     try {
@@ -746,7 +786,7 @@ function PendingVolumesPanel({
     () =>
       pending.volumes.filter((v) => {
         const s = statuses[v.name] ?? 'idle'
-        return s !== 'done' && s !== 'downloading'
+        return s !== 'done' && s !== 'downloading' && s !== 'queued'
       }),
     [pending.volumes, statuses],
   )
@@ -836,9 +876,14 @@ function PendingVolumesPanel({
       <div className="flex flex-wrap items-center gap-3">
         <Layers size={16} className="text-neutral-400" aria-hidden="true" />
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-neutral-100">
+          <Link
+            to="/obra/$source/$slug"
+            params={{ source: pending.source, slug: pending.slug }}
+            className="truncate text-sm font-semibold text-neutral-100 underline-offset-2 hover:text-[#e0483e] hover:underline"
+            title="Abrir página do mangá"
+          >
             Volumes prontos para baixar
-          </p>
+          </Link>
           <p className="truncate text-xs text-neutral-400">
             {pending.title} · {pending.volumes.length}{' '}
             {pending.volumes.length === 1 ? 'volume' : 'volumes'} ·{' '}
@@ -1014,6 +1059,7 @@ function PendingVolumesPanel({
               const s = statusOf(v)
               const done = s === 'done'
               const downloading = s === 'downloading'
+              const queued = s === 'queued'
               // Volume já no disco → capa real (1ª página do 1º capítulo); senão, a
               // capa montada (ou o placeholder com o número).
               const num = volumeNumber(v.name)
@@ -1029,10 +1075,14 @@ function PendingVolumesPanel({
                     done
                       ? 'border-emerald-500/70 ring-1 ring-emerald-500/40'
                       : downloading
-                        ? 'border-sky-600/60'
-                        : selectedVols.has(v.name)
-                          ? 'border-[#e0483e] ring-1 ring-[#e0483e]/50'
-                          : 'border-neutral-800'
+                        ? 'border-sky-500/80 ring-1 ring-sky-500/40'
+                        : s === 'failed'
+                          ? 'border-red-500/80 ring-2 ring-red-500/40'
+                          : queued
+                            ? 'border-amber-600/60'
+                            : selectedVols.has(v.name)
+                              ? 'border-[#e0483e] ring-1 ring-[#e0483e]/50'
+                              : 'border-neutral-800'
                   }`}
                 >
                   <div
@@ -1079,7 +1129,7 @@ function PendingVolumesPanel({
                       </button>
                     )}
                     {/* Checkbox de seleção (para volumes ainda não baixados) */}
-                    {!done && !downloading && (
+                    {!done && !downloading && !queued && (
                       <label
                         className="absolute left-1.5 top-1.5 z-10 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md bg-black/70 backdrop-blur-sm transition hover:bg-black/90"
                         onClick={(e) => e.stopPropagation()}
@@ -1113,6 +1163,18 @@ function PendingVolumesPanel({
                           aria-hidden="true"
                         />
                         Baixando
+                      </span>
+                    )}
+                    {queued && (
+                      <span className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-1 rounded-full bg-amber-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
+                        <Clock size={11} aria-hidden="true" />
+                        Na fila
+                      </span>
+                    )}
+                    {s === 'failed' && (
+                      <span className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-1 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
+                        <AlertTriangle size={11} aria-hidden="true" />
+                        Erro
                       </span>
                     )}
                   </div>
@@ -1153,6 +1215,11 @@ function PendingVolumesPanel({
                         aria-hidden="true"
                       />
                       Baixando…
+                    </div>
+                  ) : queued ? (
+                    <div className="flex items-center justify-center gap-1.5 border-t border-amber-600/40 bg-amber-600/15 px-2.5 py-1.5 text-xs font-semibold text-amber-300">
+                      <Clock size={12} aria-hidden="true" />
+                      Na fila
                     </div>
                   ) : (
                     <button

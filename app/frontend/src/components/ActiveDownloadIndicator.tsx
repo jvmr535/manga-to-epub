@@ -197,9 +197,20 @@ export function ActiveDownloadBanner({
                       aria-hidden="true"
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-neutral-100">
-                        {current.title}
-                      </p>
+                      {current.slug ? (
+                        <Link
+                          to="/obra/$source/$slug"
+                          params={{ source: current.source, slug: current.slug }}
+                          className="block truncate text-sm font-semibold text-neutral-100 underline-offset-2 hover:text-[#e0483e] hover:underline"
+                          title="Abrir página do mangá"
+                        >
+                          {current.title}
+                        </Link>
+                      ) : (
+                        <p className="truncate text-sm font-semibold text-neutral-100">
+                          {current.title}
+                        </p>
+                      )}
                       <p className="font-mono text-[11px] text-sky-300">
                         {current.status === 'queued'
                           ? 'Na fila para iniciar…'
