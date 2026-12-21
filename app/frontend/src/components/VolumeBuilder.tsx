@@ -305,6 +305,20 @@ export function VolumeBuilder({
     [chapters, assignedIds],
   )
 
+  // Capítulos que realmente NÃO possuem volume na fonte (ex.: 4 últimos de Berserk).
+  const trueLooseChapters = useMemo(
+    () => chapters.filter((c) => !c.volume),
+    [chapters],
+  )
+  // Volumes oficiais detectados diretamente da fonte.
+  const sourceVolumeCount = useMemo(() => {
+    const set = new Set<string>()
+    for (const c of chapters) {
+      if (c.volume) set.add(c.volume)
+    }
+    return set.size
+  }, [chapters])
+
   const hasSakuraVolumes = useMemo(
     () => chapters.some((c) => c.volume),
     [chapters],
@@ -674,19 +688,40 @@ export function VolumeBuilder({
 
       {/* ── Resumo ──────────────────────────────────────────────────────────── */}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
-        <span className="text-neutral-500">
-          <span className="font-semibold text-neutral-200">{volumes.length}</span>{' '}
-          {volumes.length === 1 ? 'volume' : 'volumes'}
-        </span>
-        <span className="text-neutral-500">
-          <span className="font-semibold text-neutral-200">{totalAssigned}</span>/
-          {chapters.length} caps. atribuídos
-        </span>
-        {unassigned.length > 0 && (
+        {volumes.length === 0 && sourceVolumeCount > 0 ? (
+          <>
+            <span className="text-neutral-500">
+              <span className="font-semibold text-neutral-200">
+                {sourceVolumeCount}
+              </span>{' '}
+              {sourceVolumeCount === 1 ? 'volume' : 'volumes'} disponíveis
+            </span>
+            <span className="text-neutral-500">
+              <span className="font-semibold text-neutral-200">
+                {chapters.length - trueLooseChapters.length}
+              </span>
+              /{chapters.length} caps. em volumes
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="text-neutral-500">
+              <span className="font-semibold text-neutral-200">{volumes.length}</span>{' '}
+              {volumes.length === 1 ? 'volume' : 'volumes'}
+            </span>
+            <span className="text-neutral-500">
+              <span className="font-semibold text-neutral-200">{totalAssigned}</span>/
+              {chapters.length} caps. atribuídos
+            </span>
+          </>
+        )}
+        {(volumes.length === 0 ? trueLooseChapters : unassigned).length > 0 && (
           <span className="flex items-center gap-1 font-medium text-amber-400">
             <AlertTriangle size={13} aria-hidden="true" />
-            {unassigned.length}{' '}
-            {unassigned.length === 1 ? 'capítulo' : 'capítulos'} sem volume
+            {(volumes.length === 0 ? trueLooseChapters : unassigned).length}{' '}
+            {(volumes.length === 0 ? trueLooseChapters : unassigned).length === 1
+              ? 'capítulo sem volume'
+              : 'capítulos sem volume'}
           </span>
         )}
         {(saved || baseline.length > 0) && (
@@ -1166,21 +1201,21 @@ export function VolumeBuilder({
                   ? 'Enviando…'
                   : `Revisar e baixar (${volumes.length} ${volumes.length === 1 ? 'volume' : 'volumes'})`}
               </button>
-              {unassigned.length > 0 && (
+              {trueLooseChapters.length > 0 && (
                 onDownloadLoose ? (
                   <button
                     type="button"
-                    onClick={() => onDownloadLoose(unassigned)}
+                    onClick={() => onDownloadLoose(trueLooseChapters)}
                     disabled={submitting}
                     className="flex items-center gap-1.5 rounded-xl border border-[#e0483e]/50 bg-[#e0483e]/15 px-4 py-2 text-xs font-semibold text-[#ffb0aa] transition hover:bg-[#e0483e]/25 disabled:opacity-50"
                   >
-                    Baixar {unassigned.length} avulso{unassigned.length !== 1 ? 's' : ''} (Issues)
+                    Baixar {trueLooseChapters.length} avulso{trueLooseChapters.length !== 1 ? 's' : ''} (Issues)
                   </button>
                 ) : (
                   volumes.length > 0 && (
                     <p className="text-xs text-amber-400">
-                      {unassigned.length} sem volume não{' '}
-                      {unassigned.length !== 1 ? 'serão baixados' : 'será baixado'}.
+                      {trueLooseChapters.length} sem volume não{' '}
+                      {trueLooseChapters.length !== 1 ? 'serão baixados' : 'será baixado'}.
                     </p>
                   )
                 )
@@ -1210,22 +1245,22 @@ export function VolumeBuilder({
             ? 'Enviando…'
             : `Revisar e baixar (${volumes.length} ${volumes.length === 1 ? 'volume' : 'volumes'})`}
         </button>
-        {unassigned.length > 0 && (
+        {trueLooseChapters.length > 0 && (
           onDownloadLoose ? (
             <button
               type="button"
-              onClick={() => onDownloadLoose(unassigned)}
+              onClick={() => onDownloadLoose(trueLooseChapters)}
               disabled={submitting}
               className="flex items-center gap-2 rounded-xl border border-[#e0483e]/50 bg-[#e0483e]/15 px-5 py-2.5 text-sm font-semibold text-[#ffb0aa] transition hover:bg-[#e0483e]/25 disabled:opacity-50"
             >
-              Baixar {unassigned.length}{' '}
-              {unassigned.length === 1 ? 'capítulo avulso' : 'capítulos avulsos'} (Issues)
+              Baixar {trueLooseChapters.length}{' '}
+              {trueLooseChapters.length === 1 ? 'capítulo avulso' : 'capítulos avulsos'} (Issues)
             </button>
           ) : (
             volumes.length > 0 && (
               <p className="text-xs text-amber-400">
-                {unassigned.length} capítulo{unassigned.length !== 1 ? 's' : ''} sem
-                volume não{unassigned.length !== 1 ? ' serão baixados' : ' será baixado'}.
+                {trueLooseChapters.length} capítulo{trueLooseChapters.length !== 1 ? 's' : ''} sem
+                volume não{trueLooseChapters.length !== 1 ? ' serão baixados' : ' será baixado'}.
               </p>
             )
           )
