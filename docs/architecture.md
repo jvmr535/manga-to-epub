@@ -54,11 +54,10 @@ cmd/server  Composition root — wires dependencies and starts the HTTP server.
 - **`usecase`** —
   - `Library`: search & chapter listing via the active `Source` registry.
   - `Downloader`: background job queue with:
-    - **Volume mode**: up to **`3` parallel chapter workers** (`maxWorkers = 3`),
-      no artificial delay between chapters or volumes (`volumeDelay = 0`,
+    - **Parallel chapter workers**: up to **`3` chapters in parallel**
+      (`maxWorkers = 3`) both inside volumes and for loose chapters, with no
+      artificial delay between chapters or volumes (`volumeDelay = 0`,
       `MM_CHAPTER_DELAY_MS = 0`).
-    - **Chapter mode**: sequential (`1` at a time), optional delay via
-      `MM_CHAPTER_DELAY_MS`.
     - **Smart retry**: HTTP **`429`** waits **`30s`**; other errors wait
       **`20s`** (up to `maxChapterRetries = 2`, i.e., 3 attempts total).
     - **Deferred final pass**: chapters that still fail after 3 attempts are

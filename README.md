@@ -29,7 +29,7 @@ O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend 
 2. **Download resiliente e paralelo:**
    - Busca capítulos em **`pt-BR`** (com fallback automático para **`en`** quando não há tradução em português).
    - Deduplica scanlations mantendo automaticamente a versão com mais páginas.
-   - Baixa **3 capítulos em paralelo** por volume (e até **2 páginas simultâneas** por capítulo).
+   - Baixa **3 capítulos em paralelo** tanto dentro de volumes quanto em capítulos avulsos (e até **2 páginas simultâneas** por capítulo).
    - **Retry inteligente:** em erros **`429` (`Too Many Requests`)**, aguarda **30s** antes de tentar novamente; em outros erros, aguarda **20s** (até **+2 tentativas**, 3 no total).
    - **Fila final de repescagem:** capítulos que ainda falharem nas 3 tentativas vão para uma passada final sequencial ao término da fila principal.
    - **Mangás em andamento:** detecta automaticamente volumes oficiais e capítulos avulsos (sem volume), permitindo baixar os volumes em **`Volumes/`** e os avulsos em **`Issues/`** com um clique.

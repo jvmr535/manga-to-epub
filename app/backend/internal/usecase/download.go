@@ -409,9 +409,8 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 		}
 	}
 
-	// Modo capítulo individual: sequencial com delay de 5s entre capítulos.
-	// Modo volume: capítulos dentro do volume em paralelo + 15s entre volumes.
-	isChapterMode := job.EpubMode == domain.EpubModeChapter
+	// Baixa até d.maxWorkers (3) capítulos em paralelo tanto dentro de volumes
+	// quanto fora de volumes.
 	failed := false
 
 	var (
@@ -508,53 +507,37 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 			}
 		}
 
-		if isChapterMode || grp.volume == "" {
-			for ci, i := range grp.indices {
-				if ctx.Err() != nil {
-					d.setTaskStatus(job.ID, i, domain.StatusCanceled, "")
-					d.persist(job.ID)
-					continue
-				}
-				if ci > 0 {
-					d.pause(ctx, d.delay())
-				}
-				if !runWithRetry(i, true) && ctx.Err() == nil {
-					failed = true
-				}
-			}
-		} else {
-			workers := d.maxWorkers
-			if workers <= 0 {
-				workers = 1
-			}
-			if len(grp.indices) < workers {
-				workers = len(grp.indices)
-			}
-			ch := make(chan int, len(grp.indices))
-			for _, idx := range grp.indices {
-				ch <- idx
-			}
-			close(ch)
-
-			var (
-				wg     sync.WaitGroup
-				failMu sync.Mutex
-			)
-			for w := 0; w < workers; w++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					for i := range ch {
-						if !runWithRetry(i, true) && ctx.Err() == nil {
-							failMu.Lock()
-							failed = true
-							failMu.Unlock()
-						}
-					}
-				}()
-			}
-			wg.Wait()
+		workers := d.maxWorkers
+		if workers <= 0 {
+			workers = 1
 		}
+		if len(grp.indices) < workers {
+			workers = len(grp.indices)
+		}
+		ch := make(chan int, len(grp.indices))
+		for _, idx := range grp.indices {
+			ch <- idx
+		}
+		close(ch)
+
+		var (
+			wg     sync.WaitGroup
+			failMu sync.Mutex
+		)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range ch {
+					if !runWithRetry(i, true) && ctx.Err() == nil {
+						failMu.Lock()
+						failed = true
+						failMu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
 
 		if grp.volume != "" && ctx.Err() == nil {
 			d.mu.Lock()
