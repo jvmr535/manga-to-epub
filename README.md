@@ -19,23 +19,24 @@
 
 ### Como funciona
 
-O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend em **React / TanStack Start**) que consome diretamente a **API pública oficial do MangaDex** (`https://api.mangadex.org`) via HTTP simples — sem precisar de cookies de navegador, sem Cloudflare, sem captcha e sem navegador headless.
+O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend em **React / TanStack Start**) que consome diretamente a **API pública oficial do MangaDex** (`https://api.mangadex.org`) via HTTP simples — sem cookies de navegador, sem Cloudflare, sem captcha e sem navegador headless.
 
-1. **Busca com capas:** digite o nome da obra na tela inicial e navegue pelos resultados em grade visual com capa, status, ano e demografia.
-2. **Download inteligente de capítulos e volumes:**
+1. **Busca visual com capas:** pesquise na tela inicial e navegue pelos resultados em grade estilo *tankōbon* (capa, status, ano e demografia).
+2. **Download resiliente e paralelo:**
    - Busca capítulos em **`pt-BR`** (com fallback automático para **`en`** quando não há tradução em português).
    - Deduplica scanlations mantendo automaticamente a versão com mais páginas.
-   - **Por volume:** os capítulos dentro do mesmo volume são baixados em **paralelo** e, ao concluir cada volume, há um intervalo de **15 segundos** antes de iniciar o próximo.
-   - **Por capítulo:** os capítulos são baixados de forma **sequencial** com intervalo de **5 segundos** entre eles.
-   - O botão **Baixar todos** enfileira todos os volumes respeitando esses intervalos para evitar `429 Too Many Requests`.
-3. **Geração automática de EPUB 3 (padrão Calibre):**
-   - Cada EPUB é gerado somente depois que todos os capítulos do volume/capítulo terminam de baixar, garantindo a ordem exata.
+   - Baixa **3 capítulos em paralelo** por volume (e até **2 páginas simultâneas** por capítulo).
+   - **Retry inteligente:** em erros **`429` (`Too Many Requests`)**, aguarda **30s** antes de tentar novamente; em outros erros, aguarda **20s** (até **+2 tentativas**, 3 no total).
+   - **Fila final de repescagem:** capítulos que ainda falharem nas 3 tentativas vão para uma passada final sequencial ao término da fila principal.
+   - **Mangás em andamento:** detecta automaticamente volumes oficiais e capítulos avulsos (sem volume), permitindo baixar os volumes em **`Volumes/`** e os avulsos em **`Issues/`** com um clique.
+3. **Geração automática de EPUB 3 + limpeza automática:**
+   - Cada EPUB é montado somente depois que todos os capítulos do volume/capítulo terminam de baixar, garantindo a ordem exata.
+   - Após gerar o EPUB com sucesso, as **pastas temporárias de imagens são apagadas automaticamente** (mantendo apenas os `.epub` finais).
    - Layout fixo (`pre-paginated`) com dimensões reais de cada imagem no `viewport`.
-   - Sentido de leitura padrão **esquerda → direita (`ltr`)**, com opção para trocar para **direita → esquerda (`rtl`)**.
+   - Direção de leitura padrão **esquerda → direita (`ltr`)**, com opção para trocar para **direita → esquerda (`rtl`)**.
    - Metadados completos embutidos no `OEBPS/content.opf`: título, autor(es), artista(s), sinopse, ano, tags/gêneros, idioma, editora, série e índice (`belongs-to-collection` + `calibre:series` / `calibre:series_index`).
-   - Índice navegável em EPUB 3 (`nav.xhtml`) e fallback EPUB 2 (`toc.ncx`).
-4. **Arquivamento no formato Calibre:**
-   Os EPUBs são salvos diretamente na sua pasta de downloads seguindo a estrutura:
+   - Índice navegável EPUB 3 (`nav.xhtml`) e fallback EPUB 2 (`toc.ncx`).
+4. **Arquivamento limpo (pronto para Send to Kindle / leitores digitais):**
 
    ```text
    Downloads/
@@ -48,10 +49,11 @@ O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend 
                ├── NOME DO MANGÁ CAP.01 - Nome do Autor.epub
                └── NOME DO MANGÁ CAP.02 - Nome do Autor.epub
    ```
-5. **Indicadores em tempo real e Biblioteca:**
-   - Barra de progresso ao vivo em **Downloads** e badge compacto no cabeçalho global.
-   - Painel visual de erros recentes quando algum capítulo falha, com opção de **Refazer o que faltou**.
-   - Tela **Biblioteca** para visualizar obras baixadas, editar capas/páginas/volumes e exportar EPUBs novamente sob demanda (um `metadata.json` é mantido na pasta da obra para preservar os metadados).
+5. **Biblioteca e Sincronização via SQLite:**
+   - A tela **Biblioteca** lista todas as obras indexadas no banco SQLite local (`~/.meumanga/meumanga.db`), sem varrer o disco a cada abertura de página.
+   - O botão **Sincronizar** reescaneia `<Pasta de Downloads>/<Autor>/<Obra>/{Volumes,Issues}/*.epub` do zero e reescreve o SQLite.
+   - Detecta e destaca automaticamente **volumes faltantes** (ex.: `Faltando: VOL. 3, 4, 5`).
+   - Na tela de **Downloads**, os cards mostram badges precisos (**`Baixando`**, **`Na fila`**, **`Baixado`**, **`Erro`**), checkboxes de seleção (`Selecionar todos` + seleção individual) e link clicável para abrir a página da obra durante o download.
 
 ---
 
@@ -66,7 +68,7 @@ O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend 
 ### Como usar
 
 ```bash
-git clone <url-do-seu-fork>
+git clone https://github.com/jvmr535/manga-to-epub.git
 cd manga-to-epub
 make
 ```
@@ -89,8 +91,8 @@ O `make` verifica/instala as dependências, compila o frontend, sobe backend (`:
 |---|---|---|
 | `MM_ADDR` | `:8080` | Endereço/porta do backend Go |
 | `MM_DOWNLOAD_DIR` | `~/Downloads` | Pasta raiz dos downloads e da biblioteca |
-| `MM_DATA_DIR` | `~/.meumanga` | Pasta do banco SQLite (histórico, montagens e preferências) |
-| `MM_CHAPTER_DELAY_MS` | `5000` | Delay em ms entre capítulos no modo sequencial |
+| `MM_DATA_DIR` | `~/.meumanga` | Pasta do banco SQLite (histórico, montagens, índice da biblioteca e preferências) |
+| `MM_CHAPTER_DELAY_MS` | `0` | Delay opcional em ms entre capítulos no modo sequencial |
 | `MM_HISTORY_RETENTION_DAYS` | `30` | Dias de retenção do histórico (`0` = manter para sempre) |
 
 ---
