@@ -57,6 +57,7 @@ func (a *Adapter) Info() domain.SourceInfo {
 
 // Search queries MangaDex by title and returns normalized manga entries.
 func (a *Adapter) Search(ctx context.Context, query string) ([]domain.Manga, error) {
+	lang := domain.LangFromContext(ctx)
 	q := url.Values{}
 	q.Set("title", query)
 	q.Set("limit", "20")
@@ -64,6 +65,11 @@ func (a *Adapter) Search(ctx context.Context, query string) ([]domain.Manga, err
 	q.Add("includes[]", "cover_art")
 	q.Add("includes[]", "author")
 	q.Add("includes[]", "artist")
+	if lang == "en" {
+		q.Add("availableTranslatedLanguage[]", "en")
+	} else {
+		q.Add("availableTranslatedLanguage[]", "pt-br")
+	}
 	for _, r := range []string{"safe", "suggestive", "erotica"} {
 		q.Add("contentRating[]", r)
 	}
@@ -75,14 +81,20 @@ func (a *Adapter) Search(ctx context.Context, query string) ([]domain.Manga, err
 
 	out := make([]domain.Manga, 0, len(resp.Data))
 	for _, item := range resp.Data {
-		out = append(out, a.toDomainManga(item))
+		m := a.toDomainManga(item)
+		if lang == "en" && m.TitleEN != "" {
+			m.Title = m.TitleEN
+			m.Language = "en"
+		}
+		out = append(out, m)
 	}
 	return out, nil
 }
 
-// Chapters fetches manga metadata and all available chapters (preferring pt-br,
-// falling back to en if the work has no Portuguese chapters on MangaDex).
+// Chapters fetches manga metadata and all available chapters for the requested
+// language ("pt-br" or "en"). When "pt-br" has no chapters, it falls back to "en".
 func (a *Adapter) Chapters(ctx context.Context, slug string) (domain.ChapterList, error) {
+	prefLang := domain.LangFromContext(ctx)
 	var mResp mangaSingleResp
 	mq := url.Values{}
 	mq.Add("includes[]", "cover_art")
@@ -93,25 +105,28 @@ func (a *Adapter) Chapters(ctx context.Context, slug string) (domain.ChapterList
 	}
 	manga := a.toDomainManga(mResp.Data)
 
-	chapters, err := a.fetchFeed(ctx, slug, "pt-br")
+	chapters, err := a.fetchFeed(ctx, slug, prefLang)
 	if err != nil {
 		return domain.ChapterList{}, err
 	}
-	var lang string
-	if len(chapters) > 0 {
-		lang = "pt-BR"
-	} else {
+	usedLang := prefLang
+	if len(chapters) == 0 && prefLang == "pt-br" {
 		// Fallback to English if no pt-br translation exists on MangaDex.
 		chapters, err = a.fetchFeed(ctx, slug, "en")
 		if err != nil {
 			return domain.ChapterList{}, err
 		}
 		if len(chapters) > 0 {
-			lang = "en"
+			usedLang = "en"
 		}
 	}
-	if lang != "" {
-		manga.Language = lang
+	if usedLang == "en" {
+		manga.Language = "en"
+		if manga.TitleEN != "" {
+			manga.Title = manga.TitleEN
+		}
+	} else {
+		manga.Language = "pt-BR"
 	}
 	return domain.ChapterList{Manga: manga, Chapters: chapters}, nil
 }

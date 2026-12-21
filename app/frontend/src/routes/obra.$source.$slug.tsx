@@ -20,6 +20,7 @@ import {
   type EpubDirection,
   type EpubMode,
   type LibraryWorkStatus,
+  type SearchLang,
   type VolumeInput,
 } from '~/api/client'
 import { ChapterList, sortChapters } from '~/components/ChapterList'
@@ -44,10 +45,22 @@ function ObraPage() {
   const navigate = useNavigate()
   const { refresh: refreshSession } = useSessionContext()
 
+  const [lang, setLang] = useState<SearchLang>(() => {
+    if (typeof window === 'undefined') return 'pt-br'
+    return window.localStorage.getItem('mm_search_lang') === 'en' ? 'en' : 'pt-br'
+  })
+
   const { data, error, rawError, loading, reload } = useAsync(
-    () => api.chapters(source, slug),
-    [source, slug],
+    () => api.chapters(source, slug, lang),
+    [source, slug, lang],
   )
+
+  function changeLang(next: SearchLang) {
+    setLang(next)
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('mm_search_lang', next)
+    }
+  }
 
   const [mode, setMode] = useState<Mode>('simple')
   // true quando o usuário troca o modo manualmente — impede o auto-switch abaixo.
@@ -428,6 +441,32 @@ function ObraPage() {
               />
               {syncing ? 'Sincronizando…' : 'Sincronizar pasta'}
             </button>
+            <select
+              value={lang}
+              onChange={(e) => changeLang(e.target.value as SearchLang)}
+              aria-label="Idioma dos capítulos"
+              className="cursor-pointer rounded-md border border-white/15 bg-neutral-900 px-2.5 py-1 font-mono text-xs font-bold text-[#f6f0e4] outline-none transition hover:border-[#e0483e]/60 focus:border-[#e0483e]"
+            >
+              <option value="pt-br">Português (PT-BR)</option>
+              <option value="en">English (EN)</option>
+            </select>
+            <a
+              href={
+                source === 'comickz'
+                  ? `https://comickz.co.uk/comic/${slug}`
+                  : `https://mangadex.org/title/${slug}`
+              }
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-[#9c938a] transition hover:border-white/25 hover:text-[#f6f0e4]"
+              title={
+                source === 'comickz'
+                  ? 'Capítulos e volumes dependem da disponibilidade no ComickZ'
+                  : 'Capítulos e volumes dependem da disponibilidade no MangaDex'
+              }
+            >
+              Fonte: {source === 'comickz' ? 'ComickZ' : 'MangaDex'}
+            </a>
             {titleOverride !== null && titleOverride !== data.manga.title && (
               <button
                 type="button"
@@ -453,6 +492,15 @@ function ObraPage() {
           {submitSessionError
             ? 'Sessão Cloudflare inválida - resolva o desafio no Navegador (veja o aviso acima).'
             : submitError}
+        </div>
+      )}
+
+      {/* Aviso quando não há capítulos hospedados no MangaDex */}
+      {sortedChapters.length === 0 && (
+        <div className="rounded-xl border border-amber-700/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200">
+          Nenhum capítulo hospedado no MangaDex está disponível neste idioma
+          (algumas obras licenciadas só têm links externos, como MANGA Plus, ou
+          foram removidas por DMCA). Tente trocar o idioma acima.
         </div>
       )}
 

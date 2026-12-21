@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"meumanga/internal/adapter/comickz"
 	"meumanga/internal/adapter/mangadex"
 	"meumanga/internal/adapter/registry"
 	"meumanga/internal/config"
@@ -37,8 +38,8 @@ func (openSession) Session(context.Context, string) (domain.Session, error) {
 func main() {
 	cfg := config.Load()
 
-	// Fonte principal: MangaDex (API pública oficial — sem Cloudflare, sem captcha,
-	// sem Keychain e sem navegador headless).
+	// Fontes suportadas: MangaDex (API pública oficial) e ComickZ (API + token
+	// opcional para downloads).
 	reg := registry.New()
 	reg.Register(mangadex.New())
 
@@ -54,6 +55,16 @@ func main() {
 	}
 	defer history.Close()
 
+	settings := usecase.NewSettings(store, dialog.New(), history)
+	settings.RestoreDownloadDir()
+
+	reg.Register(comickz.New(func() string {
+		if tok := strings.TrimSpace(settings.ComickzToken()); tok != "" {
+			return tok
+		}
+		return cfg.ComickzToken
+	}))
+
 	bus := usecase.NewEventBus()
 	library := usecase.NewLibrary(reg)
 	downloader := usecase.NewDownloader(reg, store, bus,
@@ -64,9 +75,6 @@ func main() {
 		return storage.New(root)
 	}, downloader, storage.Sanitize)
 	usecase.WithEpubGenerator(epubGen)(downloader)
-
-	settings := usecase.NewSettings(store, dialog.New(), history)
-	settings.RestoreDownloadDir()
 
 	editor := usecase.NewMangaEditor(store, downloader, history)
 	folderEditor := usecase.NewFolderEditor(func(root string) usecase.EditStore {
@@ -112,7 +120,7 @@ func main() {
 	srv := &http.Server{Addr: cfg.Addr, Handler: server.Handler()}
 
 	go func() {
-		log.Printf("meu-manga backend on %s (fonte: MangaDex API | downloads -> %s)", cfg.Addr, store.Root())
+		log.Printf("meu-manga backend on %s (fontes: MangaDex, ComickZ | downloads -> %s)", cfg.Addr, store.Root())
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen: %v", err)
 		}

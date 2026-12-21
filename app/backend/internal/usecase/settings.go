@@ -55,6 +55,7 @@ const (
 	epubSettingsKey = "epub_settings"
 	mangaFolderKey  = "manga_folder"
 	downloadDirKey  = "download_dir"
+	comickzTokenKey = "comickz_token"
 )
 
 // Settings manages the download directory preference plus small persisted
@@ -230,4 +231,24 @@ func (s *Settings) SetMangaFolder(path string) error {
 		return nil
 	}
 	return s.kv.SetSetting(mangaFolderKey, path)
+}
+
+// ComickzToken devolve o token Bearer persistido no SQLite para o ComickZ ("" se não configurado).
+func (s *Settings) ComickzToken() string {
+	if s.kv == nil {
+		return ""
+	}
+	v, ok, err := s.kv.GetSetting(comickzTokenKey)
+	if err != nil || !ok {
+		return ""
+	}
+	return v
+}
+
+// SetComickzToken persiste (ou limpa, quando vazio) o token Bearer do ComickZ no SQLite.
+func (s *Settings) SetComickzToken(token string) error {
+	if s.kv == nil {
+		return nil
+	}
+	return s.kv.SetSetting(comickzTokenKey, token)
 }

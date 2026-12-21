@@ -22,6 +22,7 @@ type Config struct {
 	DataDir          string        // onde fica o banco do histórico (SQLite)
 	ChapterDelay     time.Duration // espera base entre capítulos (throttle anti rate-limit)
 	HistoryRetention time.Duration // poda jobs finalizados mais velhos no boot (0 = nunca)
+	ComickzToken     string        // token opcional do ComickZ (MM_COMICKZ_TOKEN)
 }
 
 const defaultUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
@@ -40,6 +41,7 @@ func Load() Config {
 		DataDir:          env("MM_DATA_DIR", filepath.Join(home, ".meumanga")),
 		ChapterDelay:     time.Duration(envInt("MM_CHAPTER_DELAY_MS", 0)) * time.Millisecond,
 		HistoryRetention: time.Duration(envInt("MM_HISTORY_RETENTION_DAYS", 30)) * 24 * time.Hour,
+		ComickzToken:     strings.TrimSpace(os.Getenv("MM_COMICKZ_TOKEN")),
 	}
 	return c
 }

@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -84,6 +86,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.health)
 	s.mux.HandleFunc("GET /api/sources", s.sources)
 	s.mux.HandleFunc("GET /api/search", s.search)
+	s.mux.HandleFunc("GET /api/image", s.proxyImage)
 	s.mux.HandleFunc("GET /api/manga/{source}/{slug}/chapters", s.chapters)
 	s.mux.HandleFunc("POST /api/downloads", s.enqueue)
 	s.mux.HandleFunc("GET /api/downloads", s.listJobs)
@@ -826,6 +829,69 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.deps.Library.Sources())
 }
 
+var imageProxyClient = &http.Client{Timeout: 20 * time.Second}
+
+// proxyImage serves external cover thumbnails that require a site Referer
+// (e.g., ComickZ CDN returns 403 without Referer: https://comickz.co.uk/).
+func (s *Server) proxyImage(w http.ResponseWriter, r *http.Request) {
+	rawURL := r.URL.Query().Get("url")
+	source := r.URL.Query().Get("source")
+	if rawURL == "" {
+		writeError(w, http.StatusBadRequest, "missing url")
+		return
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		writeError(w, http.StatusBadRequest, "invalid url")
+		return
+	}
+	host := strings.ToLower(u.Hostname())
+	var referer string
+	allowed := false
+	switch source {
+	case "comickz":
+		if host == "comickz.co.uk" || strings.HasSuffix(host, ".comickz.co.uk") ||
+			host == "comicknew.pictures" || strings.HasSuffix(host, ".comicknew.pictures") {
+			allowed = true
+			referer = "https://comickz.co.uk/"
+		}
+	default:
+		if host == "uploads.mangadex.org" || strings.HasSuffix(host, ".mangadex.org") {
+			allowed = true
+			referer = "https://mangadex.org/"
+		}
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, "host not allowed")
+		return
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", referer)
+	req.Header.Set("Accept", "image/webp,image/avif,image/*,*/*;q=0.8")
+
+	resp, err := imageProxyClient.Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeError(w, resp.StatusCode, "upstream image error")
+		return
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = io.Copy(w, resp.Body)
+}
+
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	source := def(r.URL.Query().Get("source"), "mangadex")
 	query := r.URL.Query().Get("q")
@@ -833,7 +899,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing q")
 		return
 	}
-	res, err := s.deps.Library.Search(r.Context(), source, query)
+	ctx := domain.WithLang(r.Context(), r.URL.Query().Get("lang"))
+	res, err := s.deps.Library.Search(ctx, source, query)
 	if err != nil {
 		writeUseErr(w, err)
 		return
@@ -844,7 +911,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 func (s *Server) chapters(w http.ResponseWriter, r *http.Request) {
 	source := r.PathValue("source")
 	slug := r.PathValue("slug")
-	res, err := s.deps.Library.Chapters(r.Context(), source, slug)
+	ctx := domain.WithLang(r.Context(), r.URL.Query().Get("lang"))
+	res, err := s.deps.Library.Chapters(ctx, source, slug)
 	if err != nil {
 		writeUseErr(w, err)
 		return
@@ -1134,7 +1202,8 @@ func (s *Server) settingsPayload() map[string]any {
 			"prefix": f.Prefix,
 			"digits": f.Digits,
 		},
-		"epub": s.deps.Settings.EpubSettings(),
+		"epub":                   s.deps.Settings.EpubSettings(),
+		"comickzTokenConfigured": s.deps.Settings.ComickzToken() != "" || os.Getenv("MM_COMICKZ_TOKEN") != "",
 	}
 }
 
@@ -1153,6 +1222,7 @@ type settingsReq struct {
 	MangaFolder      *string              `json:"mangaFolder"`
 	VolumeNameFormat *volumeFormatDTO     `json:"volumeNameFormat"`
 	Epub             *domain.EpubSettings `json:"epub"`
+	ComickzToken     *string              `json:"comickzToken"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -1188,6 +1258,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Epub != nil {
 		if err := s.deps.Settings.SetEpubSettings(*req.Epub); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if req.ComickzToken != nil {
+		tok := strings.TrimSpace(*req.ComickzToken)
+		if err := s.deps.Settings.SetComickzToken(tok); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

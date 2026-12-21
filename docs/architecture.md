@@ -1,21 +1,45 @@
 # Architecture
 
 **Mangá to EPUB** is a local, single-user web application that downloads manga
-from the official **MangaDex REST API** and builds **EPUB 3 fixed-layout** files
-with full Calibre-compatible metadata and clean folder organization.
+from multiple HTTP sources (**MangaDex** and **ComickZ**) and builds **EPUB 3
+fixed-layout** files with full Calibre-compatible metadata and clean folder
+organization.
 
 The backend is a Go service following **Clean Architecture**; the frontend is a
 React 19 / TanStack Start SPA.
+
+## High-Level Flow
+
+```mermaid
+flowchart LR
+    UI["React SPA (:3000)"] --> API["Go HTTP/SSE API (:8080)"]
+    API --> LIB["Library Usecase"]
+    API --> DL["Downloader Usecase"]
+    API --> SYNC["LibrarySync Usecase"]
+    API --> IMG["/api/image Proxy"]
+
+    LIB --> REG["Source Registry"]
+    DL --> REG
+    REG --> MD["adapter/mangadex"]
+    REG --> CZ["adapter/comickz"]
+
+    DL --> EPUB["infra/epub (EPUB 3)"]
+    EPUB --> FS["<DownloadRoot>/<Author>/<Work>/{Volumes,Issues}/*.epub"]
+    SYNC --> FS
+    SYNC --> DB[("SQLite (~/.meumanga/meumanga.db)")]
+    DL --> DB
+    API --> DB
+```
 
 ## Layers
 
 Dependencies point inward only. Inner layers never import outer ones.
 
-```
+```text
 domain      Entities + ports (interfaces). Stdlib only.
 usecase     Application logic (Library, LibrarySync, Downloader, EpubGenerator,
             Settings, Editors).
-adapter     Site adapters (adapter/mangadex) + registry.
+adapter     Site adapters (adapter/mangadex, adapter/comickz) + registry.
 infra       IO: epub (EPUB 3 builder), storage (temp/disk helpers),
             jobstore (SQLite), imageconv, dialog, httpapi (REST + SSE).
 cmd/server  Composition root — wires dependencies and starts the HTTP server.
@@ -24,8 +48,9 @@ cmd/server  Composition root — wires dependencies and starts the HTTP server.
 - **`domain`** — `Manga` (including `TitleEN`, `Authors`, `Artists`,
   `Description`, `Tags`, `Year`, `Publisher`, `Language`), `Chapter`, `Page`,
   `Job`, `Event`, `EpubSettings`, `EpubExportOptions`, `EpubResult`,
-  `LibraryIndexEntry`, `LibrarySyncSummary`, `LibraryWorkStatus`, `Mount`, and
-  the `Source` port.
+  `LibraryIndexEntry`, `LibrarySyncSummary`, `LibraryWorkStatus`, `Mount`,
+  language context helpers (`WithLang` / `LangFromContext`), and the `Source`
+  port (`Info`, `Search`, `Chapters`, `DownloadChapter`).
 - **`usecase`** —
   - `Library`: search & chapter listing via the active `Source` registry.
   - `Downloader`: background job queue with:
@@ -48,16 +73,32 @@ cmd/server  Composition root — wires dependencies and starts the HTTP server.
   - `LibrarySync`: walks `<DownloadRoot>/<Author>/<Work>/{Volumes,Issues}/*.epub`
     strictly in that folder precedence order and atomically rewrites the
     `library_index` table in SQLite. Page loads read **only from SQLite**.
-  - `Settings`: persists download directory and EPUB defaults in SQLite.
+  - `Settings`: persists download directory, EPUB defaults, and optional
+    provider tokens (e.g., `comickz_token`) in SQLite.
   - `MangaEditor` / `FolderEditor`: disk-first editing tools.
 - **`adapter/mangadex`** — pure `net/http` client against
-  `https://api.mangadex.org`:
+  `https://api.mangadex.org` (details in [`docs/sites/mangadex.md`](sites/mangadex.md)):
+  - Supports `pt-br` and `en` via `domain.LangFromContext(ctx)`, with automatic
+    fallback from `pt-br` to `en`.
   - Requests `includes[]=author&includes[]=artist&includes[]=cover_art` for full
     metadata and extracts `TitleEN` from `title.en` / `altTitles`.
-  - Lists chapters in `pt-br` with automatic fallback to `en`.
   - Deduplicates scanlations by keeping the version with the most pages.
   - Downloads chapter pages via `/at-home/server/{chapterId}` with up to **2
-    concurrent page workers** and automatic retry on transient errors / HTTP 429.
+    concurrent page workers**.
+- **`adapter/comickz`** — pure `net/http` client against
+  `https://comickz.co.uk` (details in [`docs/sites/comickz.md`](sites/comickz.md)):
+  - Search via `GET /api/search?q=<query>&limit=40`, filtering by `lang_list`
+    (`pt-br` or `en`).
+  - Extracts rich metadata (authors, artists, genres, description, cover, year,
+    status) from `<script type="application/json" id="comic-data">` on
+    `GET /comic/<slug>`.
+  - Paginates `GET /api/comics/<slug>/chapter-list`, deduplicates by chapter
+    number (highest `up_count` / newest `updated_at`), populates `Volume` when
+    `vol` is present, and falls back from `pt-br` to `en`.
+  - Downloads chapters via `GET /api/comics/<slug>/<hid>-chapter-<chap>-<lang>/download`
+    with `Authorization: Bearer <token>` (supplied by `tokenFn` from SQLite or
+    `MM_COMICKZ_TOKEN`). Supports the JSON `images[]` response (2 concurrent
+    page workers) and a `.zip` archive fallback.
 - **`infra/epub`** — pure Go stdlib EPUB 3 fixed-layout generator (`archive/zip`,
   `encoding/xml`, `image`, plus `golang.org/x/image/webp` config decoder):
   - `mimetype` stored uncompressed as entry 0 (`application/epub+zip`).
@@ -72,8 +113,26 @@ cmd/server  Composition root — wires dependencies and starts the HTTP server.
   - `mounts` (saved volume assemblies)
   - `library_index` (synced EPUB inventory per work)
   - `cover_edits` (original cover archive)
-  - `kv` (settings & preferences)
-- **`infra/httpapi`** — REST + SSE API on `:8080`.
+  - `kv` (settings, preferences & local tokens like `comickz_token`)
+- **`infra/httpapi`** — REST + SSE API on `:8080`, including a host-restricted
+  **image proxy** (`GET /api/image?source=...&url=...`) for CDNs that enforce
+  hotlink `Referer` checks (such as ComickZ's `*.comicknew.pictures`).
+
+## Adding a New Source (Adapter)
+
+To contribute a new manga tracker/source:
+
+1. Create `app/backend/internal/adapter/<name>/<name>.go` implementing `domain.Source`:
+   - `Info() domain.SourceInfo`
+   - `Search(ctx context.Context, query string) ([]domain.Manga, error)`
+   - `Chapters(ctx context.Context, slug string) (domain.ChapterList, error)`
+   - `DownloadChapter(ctx context.Context, ch domain.Chapter, sink domain.PageSink) error`
+2. Respect `domain.LangFromContext(ctx)` (`"pt-br"` or `"en"`).
+3. Add unit tests with `httptest.Server` in `<name>_test.go` (no live network calls, no hardcoded credentials).
+4. Register the adapter in `app/backend/cmd/server/main.go` via `reg.Register(...)`.
+5. If its CDN requires a specific `Referer` header, allow its hostname in `proxyImage` (`app/backend/internal/infra/httpapi/server.go`) and route it in `app/frontend/src/utils/img.ts`.
+6. Add the source option to `SearchSource` in `app/frontend/src/api/client.ts` and the UI selectors in `index.tsx` and `obra.$source.$slug.tsx`.
+7. Document its endpoints and quirks under `docs/sites/<name>.md`.
 
 ## Archiving Layout
 
@@ -96,10 +155,11 @@ completed chapters.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/health` | `{status, source:"mangadex", session:{valid:true,...}, block:null}` |
-| GET | `/api/sources` | `[{id:"mangadex", name:"MangaDex"}]` |
-| GET | `/api/search?source=mangadex&q=` | Normalized manga list with covers & metadata |
-| GET | `/api/manga/{source}/{slug}/chapters` | `{manga, chapters}` (`pt-br` or `en` fallback) |
+| GET | `/api/health` | `{status, source, session:{valid:true,...}, block:null}` |
+| GET | `/api/sources` | Registered sources (`[{id:"mangadex",...}, {id:"comickz",...}]`) |
+| GET | `/api/search?source=&q=&lang=` | Normalized manga list with covers & metadata (`lang`: `pt-br` \| `en`) |
+| GET | `/api/image?source=&url=` | Host-restricted image proxy (sends required `Referer` for CDNs like ComickZ) |
+| GET | `/api/manga/{source}/{slug}/chapters?lang=` | `{manga, chapters}` (`pt-br` or `en` fallback) |
 | POST | `/api/downloads` | Enqueue download `{source, slug, title, chapters/volumes, epubMode, epubDirection, metadata}` |
 | GET | `/api/downloads` | List jobs |
 | DELETE | `/api/downloads` | Clear finished job history |
@@ -112,7 +172,7 @@ completed chapters.
 | GET | `/api/library` | List all synced EPUB works from SQLite |
 | POST | `/api/library/sync` | Re-scan download root and rewrite SQLite `library_index` |
 | GET | `/api/library/status?title=&titleEn=` | Get synced volumes/issues for one work from SQLite |
-| GET/PUT | `/api/settings` | Read/update download dir and EPUB defaults |
+| GET/PUT | `/api/settings` | Read/update download dir, EPUB defaults, and `comickzToken` (returns only `comickzTokenConfigured: bool`) |
 | GET/PUT/DELETE | `/api/mounts` | Manage saved volume mounts |
 | GET | `/api/events` | SSE stream: `progress`, `chapter_start`, `chapter_done`, `job_done`, `epub_done`, `error` |
 
@@ -121,11 +181,16 @@ completed chapters.
 React 19 + TanStack Start SPA (`:3000`) with a manga-editorial visual identity
 (*sumi* ink `#0b0a0d`, *washi* paper `#f6f0e4`, *hanko* vermilion `#e0483e`):
 
-- **`/`** — Manga-panel hero & live cover-art search grid (*tankōbon* cards).
-- **`/obra/$source/$slug`** — Chapter list, SQLite download status badge +
-  `Sincronizar pasta`, `VolumeBuilder` (accurately counts official volumes and
-  true loose chapters `!c.volume`, with one-click `Baixar N capítulos avulsos (Issues)`),
-  and EPUB mode/direction (`ltr` default / `rtl`).
+- **`/`** — Manga-panel hero, **source selector (`MangaDex` / `ComickZ`)**,
+  **language selector (`PT-BR` / `EN`)**, inline ComickZ token configuration
+  (stored in local SQLite), live cover-art search grid (*tankōbon* cards), and
+  automatic **"Buscar no ComickZ"** fallback when a MangaDex search returns no
+  results.
+- **`/obra/$source/$slug`** — Chapter list, dynamic `Fonte: ...` badge,
+  `PT-BR` / `EN` selector, SQLite download status badge + `Sincronizar pasta`,
+  `VolumeBuilder` (accurately counts official volumes and true loose chapters
+  `!c.volume`, with one-click `Baixar N capítulos avulsos (Issues)`), and EPUB
+  mode/direction (`ltr` default / `rtl`).
 - **`/downloads`** — Live active download banner (with clickable manga link),
   real-time error panel, volume selection checkboxes (`Selecionar todos` +
   individual checkboxes + `Baixar selecionados` / `Baixar todos`), accurate

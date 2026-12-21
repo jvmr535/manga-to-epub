@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, BookOpen, Loader2, Search, X } from 'lucide-react'
-import { api, type SearchResult } from '~/api/client'
+import { ArrowUpRight, BookOpen, Check, KeyRound, Loader2, Search, X } from 'lucide-react'
+import { api, type SearchLang, type SearchResult, type SearchSource } from '~/api/client'
+import { thumbSrc } from '~/utils/img'
 
 export const Route = createFileRoute('/')({
   component: SearchPage,
@@ -10,51 +11,120 @@ export const Route = createFileRoute('/')({
 const MIN_QUERY = 2
 const DEBOUNCE_MS = 380
 
+const LANG_STORAGE_KEY = 'mm_search_lang'
+const SOURCE_STORAGE_KEY = 'mm_search_source'
+
+function loadLang(): SearchLang {
+  if (typeof window === 'undefined') return 'pt-br'
+  const v = window.localStorage.getItem(LANG_STORAGE_KEY)
+  return v === 'en' ? 'en' : 'pt-br'
+}
+
+function loadSource(): SearchSource {
+  if (typeof window === 'undefined') return 'mangadex'
+  const v = window.localStorage.getItem(SOURCE_STORAGE_KEY)
+  return v === 'comickz' ? 'comickz' : 'mangadex'
+}
+
 function SearchPage() {
   const [query, setQuery] = useState('')
+  const [lang, setLang] = useState<SearchLang>(loadLang)
+  const [source, setSource] = useState<SearchSource>(loadSource)
   const [results, setResults] = useState<SearchResult[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [searched, setSearched] = useState(false)
+  const [tokenConfigured, setTokenConfigured] = useState<boolean | null>(null)
+  const [tokenOpen, setTokenOpen] = useState(false)
+  const [tokenDraft, setTokenDraft] = useState('')
+  const [tokenSaving, setTokenSaving] = useState(false)
+  const [tokenSavedMsg, setTokenSavedMsg] = useState<string | null>(null)
 
   const cache = useRef(new Map<string, SearchResult[]>())
   const reqId = useRef(0)
 
-  const runSearch = useCallback(async (raw: string) => {
-    const q = raw.trim()
-    if (q.length < MIN_QUERY) {
-      setResults([])
-      setLoading(false)
-      setSearched(false)
-      return
+  useEffect(() => {
+    if (source !== 'comickz') return
+    let alive = true
+    api
+      .getSettings()
+      .then((st) => {
+        if (alive) setTokenConfigured(Boolean(st.comickzTokenConfigured))
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
     }
-    const key = q.toLowerCase()
-    const cached = cache.current.get(key)
-    if (cached) {
-      setResults(cached)
-      setLoading(false)
-      setError(null)
-      setSearched(true)
-      return
+  }, [source])
+
+  const changeLang = (next: SearchLang) => {
+    setLang(next)
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(LANG_STORAGE_KEY, next)
     }
-    const id = ++reqId.current
-    setLoading(true)
-    setError(null)
+  }
+
+  const changeSource = (next: SearchSource) => {
+    setSource(next)
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(SOURCE_STORAGE_KEY, next)
+    }
+  }
+
+  const saveToken = async () => {
+    setTokenSaving(true)
+    setTokenSavedMsg(null)
     try {
-      const r = await api.search('mangadex', q)
-      if (id !== reqId.current) return
-      cache.current.set(key, r)
-      setResults(r)
-      setSearched(true)
+      const st = await api.updateSettings({ comickzToken: tokenDraft.trim() })
+      setTokenConfigured(Boolean(st.comickzTokenConfigured))
+      setTokenDraft('')
+      setTokenSavedMsg(st.comickzTokenConfigured ? 'Token salvo.' : 'Token removido.')
+      if (st.comickzTokenConfigured) setTokenOpen(false)
     } catch (err) {
-      if (id !== reqId.current) return
-      setError(err instanceof Error ? err.message : String(err))
-      setResults([])
-      setSearched(true)
+      setTokenSavedMsg(err instanceof Error ? err.message : 'Erro ao salvar token')
     } finally {
-      if (id === reqId.current) setLoading(false)
+      setTokenSaving(false)
     }
-  }, [])
+  }
+
+  const runSearch = useCallback(
+    async (raw: string, activeSource: SearchSource, activeLang: SearchLang) => {
+      const q = raw.trim()
+      if (q.length < MIN_QUERY) {
+        setResults([])
+        setLoading(false)
+        setSearched(false)
+        return
+      }
+      const key = `${activeSource}:${activeLang}:${q.toLowerCase()}`
+      const cached = cache.current.get(key)
+      if (cached) {
+        setResults(cached)
+        setLoading(false)
+        setError(null)
+        setSearched(true)
+        return
+      }
+      const id = ++reqId.current
+      setLoading(true)
+      setError(null)
+      try {
+        const r = await api.search(activeSource, q, activeLang)
+        if (id !== reqId.current) return
+        cache.current.set(key, r)
+        setResults(r)
+        setSearched(true)
+      } catch (err) {
+        if (id !== reqId.current) return
+        setError(err instanceof Error ? err.message : String(err))
+        setResults([])
+        setSearched(true)
+      } finally {
+        if (id === reqId.current) setLoading(false)
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     const q = query.trim()
@@ -65,9 +135,9 @@ function SearchPage() {
       setSearched(false)
       return
     }
-    const t = setTimeout(() => runSearch(q), DEBOUNCE_MS)
+    const t = setTimeout(() => runSearch(q, source, lang), DEBOUNCE_MS)
     return () => clearTimeout(t)
-  }, [query, runSearch])
+  }, [query, source, lang, runSearch])
 
   const hasResults = searched && query.trim().length >= MIN_QUERY
 
@@ -166,10 +236,114 @@ function SearchPage() {
                   setSearched(false)
                 }}
                 aria-label="Limpar busca"
-                className="mr-3 rounded-lg p-1.5 text-[#7c746c] transition hover:bg-white/10 hover:text-white"
+                className="mr-1 rounded-lg p-1.5 text-[#7c746c] transition hover:bg-white/10 hover:text-white"
               >
                 <X size={16} />
               </button>
+            )}
+            <select
+              value={source}
+              onChange={(e) => changeSource(e.target.value as SearchSource)}
+              aria-label="Fonte de busca"
+              className="mr-1.5 shrink-0 cursor-pointer rounded-lg border border-white/15 bg-[#0b0a0d] px-2.5 py-1.5 text-xs font-bold text-[#f6f0e4] outline-none transition hover:border-[#e0483e]/60 focus:border-[#e0483e]"
+            >
+              <option value="mangadex">MangaDex</option>
+              <option value="comickz">ComickZ</option>
+            </select>
+            <select
+              value={lang}
+              onChange={(e) => changeLang(e.target.value as SearchLang)}
+              aria-label="Idioma da busca"
+              className="mr-2.5 shrink-0 cursor-pointer rounded-lg border border-white/15 bg-[#0b0a0d] px-2.5 py-1.5 text-xs font-bold text-[#f6f0e4] outline-none transition hover:border-[#e0483e]/60 focus:border-[#e0483e]"
+            >
+              <option value="pt-br">PT-BR</option>
+              <option value="en">EN</option>
+            </select>
+          </div>
+
+          {/* Aviso discreto sobre a fonte do catálogo */}
+          <div className="mt-4 flex flex-col items-center gap-2">
+            <p className="text-center text-[11px] leading-relaxed text-[#7c746c]">
+              Catálogo atual:{' '}
+              {source === 'comickz' ? (
+                <a
+                  href="https://comickz.co.uk"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold text-[#a8a096] underline underline-offset-2 transition hover:text-[#f6f0e4]"
+                >
+                  ComickZ
+                </a>
+              ) : (
+                <a
+                  href="https://mangadex.org"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold text-[#a8a096] underline underline-offset-2 transition hover:text-[#f6f0e4]"
+                >
+                  MangaDex
+                </a>
+              )}
+              . Obras sem capítulos disponíveis na fonte (PT-BR ou EN) não
+              aparecem para download.
+            </p>
+
+            {source === 'comickz' && (
+              <div className="w-full max-w-md">
+                <div className="flex items-center justify-center gap-2 text-[11px]">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono ${
+                      tokenConfigured
+                        ? 'bg-emerald-950/50 text-emerald-300'
+                        : 'bg-amber-950/50 text-amber-300'
+                    }`}
+                  >
+                    {tokenConfigured ? (
+                      <Check size={11} aria-hidden="true" />
+                    ) : (
+                      <KeyRound size={11} aria-hidden="true" />
+                    )}
+                    {tokenConfigured
+                      ? 'Token ComickZ configurado'
+                      : 'Token necessário para baixar no ComickZ'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTokenOpen((v) => !v)
+                      setTokenSavedMsg(null)
+                    }}
+                    className="text-[#a8a096] underline underline-offset-2 transition hover:text-[#f6f0e4]"
+                  >
+                    {tokenOpen ? 'Fechar' : tokenConfigured ? 'Atualizar token' : 'Configurar token'}
+                  </button>
+                </div>
+
+                {tokenOpen && (
+                  <div className="mt-2 flex items-center gap-2 rounded-lg border border-white/15 bg-[#15131a] p-2">
+                    <input
+                      type="password"
+                      value={tokenDraft}
+                      onChange={(e) => setTokenDraft(e.target.value)}
+                      placeholder="Cole seu token JWT do ComickZ…"
+                      className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs text-[#f6f0e4] outline-none placeholder:text-[#6e665f]"
+                    />
+                    <button
+                      type="button"
+                      disabled={tokenSaving}
+                      onClick={() => void saveToken()}
+                      className="shrink-0 rounded-md bg-[#e0483e] px-2.5 py-1 text-xs font-bold text-white transition hover:bg-[#c93c33] disabled:opacity-50"
+                    >
+                      {tokenSaving ? 'Salvando…' : 'Salvar'}
+                    </button>
+                  </div>
+                )}
+                {tokenSavedMsg && (
+                  <p className="mt-1 text-center text-[11px] text-[#a8a096]">
+                    {tokenSavedMsg}
+                  </p>
+                )}
+              </div>
             )}
           </div>
 
@@ -200,22 +374,47 @@ function SearchPage() {
                 {error}
               </div>
             ) : results.length === 0 && !loading ? (
-              <div className="rounded-xl border border-dashed border-white/15 py-14 text-center">
+              <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-white/15 px-4 py-14 text-center">
                 <BookOpen
                   size={26}
-                  className="mx-auto mb-2.5 text-[#7c746c]"
+                  className="text-[#7c746c]"
                   aria-hidden="true"
                 />
                 <p className="text-sm text-[#9c938a]">
-                  Nenhum mangá encontrado para “{query.trim()}”.
+                  Nenhum mangá encontrado para “{query.trim()}” no{' '}
+                  <span className="font-semibold text-[#f6f0e4]">
+                    {source === 'comickz' ? 'ComickZ' : 'MangaDex'}
+                  </span>
+                  .
                 </p>
+                {source === 'mangadex' && (
+                  <button
+                    type="button"
+                    onClick={() => changeSource('comickz')}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-[#e0483e]/60 bg-[#e0483e]/15 px-4 py-2 text-xs font-bold text-[#ffb0aa] transition hover:bg-[#e0483e] hover:text-white"
+                  >
+                    Buscar “{query.trim()}” no ComickZ
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                  </button>
+                )}
               </div>
             ) : (
               <>
                 <div className="mb-4 flex items-center justify-between border-b border-white/10 pb-2">
-                  <span className="text-xs font-bold tracking-[0.16em] text-[#9c938a] uppercase">
-                    Resultados
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs font-bold tracking-[0.16em] text-[#9c938a] uppercase">
+                      Resultados · {source === 'comickz' ? 'ComickZ' : 'MangaDex'}
+                    </span>
+                    {source === 'mangadex' && (
+                      <button
+                        type="button"
+                        onClick={() => changeSource('comickz')}
+                        className="text-[11px] text-[#8f877f] underline underline-offset-2 transition hover:text-[#e0483e]"
+                      >
+                        Não achou? Tentar no ComickZ
+                      </button>
+                    )}
+                  </div>
                   <span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-[#c9c0b5]">
                     {results.length} {results.length === 1 ? 'obra' : 'obras'}
                   </span>
@@ -248,7 +447,7 @@ function MangaPanelCard({ manga }: { manga: SearchResult }) {
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-[#1e1b24]">
         {manga.thumbUrl ? (
           <img
-            src={manga.thumbUrl}
+            src={thumbSrc(manga.source, manga.thumbUrl)}
             alt={`Capa de ${manga.title}`}
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
             onError={(e) => (e.currentTarget.style.display = 'none')}

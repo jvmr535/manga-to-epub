@@ -12,6 +12,9 @@ export class NoSessionError extends Error {
   }
 }
 
+export type SearchLang = 'pt-br' | 'en'
+export type SearchSource = 'mangadex' | 'comickz'
+
 export interface Source {
   id: string
   name: string
@@ -296,6 +299,8 @@ export interface Settings {
   mangaFolder: string
   volumeNameFormat: VolumeNameFormatDTO
   epub?: EpubSettings
+  /** Indica se há um token do ComickZ configurado (SQLite ou MM_COMICKZ_TOKEN). */
+  comickzTokenConfigured?: boolean
 }
 
 /**
@@ -470,12 +475,14 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => req<Health>('/health'),
   sources: () => req<Source[]>('/sources'),
-  search: (source: string, q: string) =>
+  search: (source: string, q: string, lang?: SearchLang) =>
     req<SearchResult[]>(
-      `/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(q)}`,
+      `/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(q)}${lang ? `&lang=${encodeURIComponent(lang)}` : ''}`,
     ),
-  chapters: (source: string, slug: string) =>
-    req<ChaptersResponse>(`/manga/${source}/${slug}/chapters`),
+  chapters: (source: string, slug: string, lang?: SearchLang) =>
+    req<ChaptersResponse>(
+      `/manga/${source}/${slug}/chapters${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`,
+    ),
   listJobs: () => req<JobSummary[]>('/downloads'),
   getJob: (id: string) => req<JobDetail>(`/downloads/${id}`),
   createJob: (body: DownloadRequest) =>
@@ -553,7 +560,7 @@ export const api = {
   clearMounts: () =>
     req<{ removed: number }>('/mounts', { method: 'DELETE' }),
   getSettings: () => req<Settings>('/settings'),
-  updateSettings: (body: Partial<Settings>) =>
+  updateSettings: (body: Partial<Settings> & { comickzToken?: string }) =>
     req<Settings>('/settings', {
       method: 'PUT',
       body: JSON.stringify(body),

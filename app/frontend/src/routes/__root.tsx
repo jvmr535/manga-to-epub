@@ -116,10 +116,22 @@ function RootDocument({ children }: { children: React.ReactNode }) {
           {children}
         </main>
 
-        <footer className="flex items-center justify-center gap-2 border-t border-white/[0.07] py-4 text-xs text-[#7c746c]">
+        <footer className="flex flex-wrap items-center justify-center gap-2 border-t border-white/[0.07] py-4 text-xs text-[#7c746c]">
           <span className="font-bold text-[#a9a095]">Mangá to EPUB</span>
           <span aria-hidden="true">·</span>
           <span>por João Rosa</span>
+          <span aria-hidden="true">·</span>
+          <span>
+            catálogo via{' '}
+            <a
+              href="https://mangadex.org"
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-2 transition hover:text-[#f6f0e4]"
+            >
+              MangaDex
+            </a>
+          </span>
         </footer>
         <Scripts />
       </body>

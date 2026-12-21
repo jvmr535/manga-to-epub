@@ -19,9 +19,13 @@
 
 ### Como funciona
 
-O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend em **React / TanStack Start**) que consome diretamente a **API pública oficial do MangaDex** (`https://api.mangadex.org`) via HTTP simples — sem cookies de navegador, sem Cloudflare, sem captcha e sem navegador headless.
+O **Mangá to EPUB** é uma aplicação web local (backend em **Go** + frontend em **React / TanStack Start**) com arquitetura multi-fonte baseada em adapters HTTP simples — suportando atualmente **MangaDex** (`https://api.mangadex.org`) e **ComickZ** (`https://comickz.co.uk`), sem Cloudflare e sem navegador headless.
 
-1. **Busca visual com capas:** pesquise na tela inicial e navegue pelos resultados em grade estilo *tankōbon* (capa, status, ano e demografia).
+1. **Busca multi-fonte com capas e idioma (`PT-BR` / `EN`):**
+   - Alterne entre **MangaDex** e **ComickZ** e entre **PT-BR** e **EN** direto na barra de busca.
+   - Se uma busca no **MangaDex** não retornar resultados, a interface oferece o atalho **Buscar no ComickZ**.
+   - As capas do ComickZ são servidas via proxy local no backend (`GET /api/image`) para contornar a proteção de `Referer` do CDN.
+   - Resultados em grade estilo *tankōbon* (capa, status, ano e demografia).
 2. **Download resiliente e paralelo:**
    - Busca capítulos em **`pt-BR`** (com fallback automático para **`en`** quando não há tradução em português).
    - Deduplica scanlations mantendo automaticamente a versão com mais páginas.
@@ -94,6 +98,16 @@ O `make` verifica/instala as dependências, compila o frontend, sobe backend (`:
 | `MM_DATA_DIR` | `~/.meumanga` | Pasta do banco SQLite (histórico, montagens, índice da biblioteca e preferências) |
 | `MM_CHAPTER_DELAY_MS` | `0` | Delay opcional em ms entre capítulos no modo sequencial |
 | `MM_HISTORY_RETENTION_DAYS` | `30` | Dias de retenção do histórico (`0` = manter para sempre) |
+| `MM_COMICKZ_TOKEN` | — | Token JWT opcional para downloads no **ComickZ** (também configurável pela UI e salvo apenas no SQLite local) |
+
+---
+
+### Documentação para colaboradores
+
+- [Arquitetura do sistema](docs/architecture.md) (camadas, diagrama de fluxo, endpoints e como adicionar uma nova fonte)
+- [Adapter MangaDex](docs/sites/mangadex.md)
+- [Adapter ComickZ](docs/sites/comickz.md)
+- [Convenções](docs/conventions.md) e [Testes](docs/testing.md)
 
 ---
 
