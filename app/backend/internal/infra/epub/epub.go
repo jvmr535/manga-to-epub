@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"os"
 	"path/filepath"
@@ -104,8 +104,18 @@ func Build(cfg BookConfig) ([]byte, error) {
 				continue
 			}
 			idx := len(pages) + 1
-			media, ext := detectImageFormat(p.Data, p.Name)
-			w, h := decodeDimensions(p.Data)
+			imgData := p.Data
+			media, ext := detectImageFormat(imgData, p.Name)
+			// Kindle / Send to Kindle have patchy WebP/GIF support inside EPUB;
+			// normalize non-JPEG images to high-quality JPEG while preserving color.
+			if media != "image/jpeg" {
+				if jpgData, ok := convertToJPEG(imgData, 90); ok {
+					imgData = jpgData
+					media = "image/jpeg"
+					ext = ".jpg"
+				}
+			}
+			w, h := decodeDimensions(imgData)
 			pages = append(pages, flatPage{
 				index:    idx,
 				fileName: fmt.Sprintf("pages/page_%04d.xhtml", idx),
@@ -113,7 +123,7 @@ func Build(cfg BookConfig) ([]byte, error) {
 				media:    media,
 				width:    w,
 				height:   h,
-				data:     p.Data,
+				data:     imgData,
 			})
 			added++
 		}
@@ -257,6 +267,18 @@ func detectImageFormat(data []byte, fallbackName string) (mediaType, ext string)
 	}
 }
 
+func convertToJPEG(data []byte, quality int) ([]byte, bool) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
 func decodeDimensions(data []byte) (int, int) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
@@ -306,24 +328,19 @@ html, body {
   width: 100%;
   height: 100%;
   background-color: #ffffff;
-  overflow: hidden;
 }
 .page {
   width: 100%;
   height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   margin: 0;
   padding: 0;
+  text-align: center;
 }
-.page img {
-  max-width: 100%;
-  max-height: 100%;
-  width: auto;
-  height: auto;
+.page svg {
+  width: 100%;
+  height: 100%;
   display: block;
-  margin: 0 auto;
+  margin: 0;
   padding: 0;
 }
 `
@@ -477,7 +494,7 @@ func buildTOCNCX(id, title string, toc []tocEntry) string {
 
 func buildPageXHTML(bookTitle, lang string, p flatPage) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="%s" xml:lang="%s">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:svg="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" lang="%s" xml:lang="%s">
   <head>
     <meta charset="UTF-8"/>
     <title>%s - Página %d</title>
@@ -486,9 +503,11 @@ func buildPageXHTML(bookTitle, lang string, p flatPage) string {
   </head>
   <body>
     <div class="page">
-      <img src="../%s" alt="Página %d"/>
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="100%%" height="100%%" viewBox="0 0 %d %d" preserveAspectRatio="xMidYMid meet">
+        <image width="%d" height="%d" xlink:href="../%s"/>
+      </svg>
     </div>
   </body>
 </html>
-`, esc(lang), esc(lang), esc(bookTitle), p.index, p.width, p.height, esc(p.imgName), p.index)
+`, esc(lang), esc(lang), esc(bookTitle), p.index, p.width, p.height, p.width, p.height, p.width, p.height, esc(p.imgName))
 }

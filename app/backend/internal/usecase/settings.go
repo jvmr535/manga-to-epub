@@ -51,11 +51,14 @@ func (f VolumeFormat) valid() bool {
 }
 
 const (
-	volumeFormatKey = "volume_name_format"
-	epubSettingsKey = "epub_settings"
-	mangaFolderKey  = "manga_folder"
-	downloadDirKey  = "download_dir"
-	comickzTokenKey = "comickz_token"
+	volumeFormatKey       = "volume_name_format"
+	epubSettingsKey       = "epub_settings"
+	mangaFolderKey        = "manga_folder"
+	downloadDirKey        = "download_dir"
+	comickzTokenKey       = "comickz_token"
+	kindleSMTPConfigKey   = "kindle_smtp_config"
+	kindleSMTPPasswordKey = "kindle_smtp_password"
+	kindleUSBConfigKey    = "kindle_usb_config"
 )
 
 // Settings manages the download directory preference plus small persisted
@@ -251,4 +254,90 @@ func (s *Settings) SetComickzToken(token string) error {
 		return nil
 	}
 	return s.kv.SetSetting(comickzTokenKey, token)
+}
+
+// KindleSMTPConfig returns the persisted SMTP config for Send to Kindle (or defaults).
+func (s *Settings) KindleSMTPConfig() domain.KindleSMTPConfig {
+	def := domain.DefaultKindleSMTPConfig()
+	if s.kv == nil {
+		return def
+	}
+	v, ok, err := s.kv.GetSetting(kindleSMTPConfigKey)
+	if err != nil || !ok {
+		return def
+	}
+	var cfg domain.KindleSMTPConfig
+	if err := json.Unmarshal([]byte(v), &cfg); err != nil || !cfg.Valid() {
+		return def
+	}
+	return cfg.Normalized()
+}
+
+// SetKindleSMTPConfig persists the SMTP config for Send to Kindle.
+func (s *Settings) SetKindleSMTPConfig(cfg domain.KindleSMTPConfig) error {
+	cfg = cfg.Normalized()
+	if !cfg.Valid() {
+		cfg = domain.DefaultKindleSMTPConfig()
+	}
+	if s.kv == nil {
+		return nil
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.kv.SetSetting(kindleSMTPConfigKey, string(data))
+}
+
+// KindleSMTPPassword returns the persisted SMTP app password ("" if unset).
+func (s *Settings) KindleSMTPPassword() string {
+	if s.kv == nil {
+		return ""
+	}
+	v, ok, err := s.kv.GetSetting(kindleSMTPPasswordKey)
+	if err != nil || !ok {
+		return ""
+	}
+	return v
+}
+
+// SetKindleSMTPPassword persists (or clears when empty) the SMTP app password.
+func (s *Settings) SetKindleSMTPPassword(password string) error {
+	if s.kv == nil {
+		return nil
+	}
+	return s.kv.SetSetting(kindleSMTPPasswordKey, password)
+}
+
+// KindleUSBConfig returns the persisted USB transfer preferences (or defaults).
+func (s *Settings) KindleUSBConfig() domain.KindleUSBConfig {
+	def := domain.DefaultKindleUSBConfig()
+	if s.kv == nil {
+		return def
+	}
+	v, ok, err := s.kv.GetSetting(kindleUSBConfigKey)
+	if err != nil || !ok {
+		return def
+	}
+	var cfg domain.KindleUSBConfig
+	if err := json.Unmarshal([]byte(v), &cfg); err != nil || !cfg.Valid() {
+		return def
+	}
+	return cfg.Normalized()
+}
+
+// SetKindleUSBConfig persists the USB transfer preferences.
+func (s *Settings) SetKindleUSBConfig(cfg domain.KindleUSBConfig) error {
+	cfg = cfg.Normalized()
+	if !cfg.Valid() {
+		cfg = domain.DefaultKindleUSBConfig()
+	}
+	if s.kv == nil {
+		return nil
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.kv.SetSetting(kindleUSBConfigKey, string(data))
 }

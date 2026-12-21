@@ -42,6 +42,10 @@ type Deps struct {
 	VolumeAssembler *usecase.VolumeAssembler
 	// Mounts persiste as montagens de volumes da obra (sobrevivem a fechar o app).
 	Mounts MountStore
+	// KindleRemote sends EPUB files to @kindle.com via SMTP.
+	KindleRemote *usecase.KindleRemote
+	// KindleUSB detects mounted Kindle devices and transfers/converts files via USB.
+	KindleUSB *usecase.KindleUSB
 }
 
 // MountStore persiste as montagens de volumes (volumes montados na tela da obra).
@@ -142,6 +146,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/mounts/{source}/{slug}", s.getMount)
 	s.mux.HandleFunc("PUT /api/mounts/{source}/{slug}", s.saveMount)
 	s.mux.HandleFunc("DELETE /api/mounts/{source}/{slug}", s.deleteMount)
+	// Send to Kindle (Remoto SMTP + USB)
+	s.mux.HandleFunc("GET /api/kindle/files", s.kindleFiles)
+	s.mux.HandleFunc("POST /api/kindle/reveal", s.revealKindleFile)
+	s.mux.HandleFunc("GET /api/kindle/smtp", s.getKindleSMTP)
+	s.mux.HandleFunc("PUT /api/kindle/smtp", s.putKindleSMTP)
+	s.mux.HandleFunc("POST /api/kindle/smtp/test", s.testKindleSMTP)
+	s.mux.HandleFunc("POST /api/kindle/send/remote", s.sendKindleRemote)
+	s.mux.HandleFunc("GET /api/kindle/usb/devices", s.kindleUSBDevices)
+	s.mux.HandleFunc("GET /api/kindle/usb/config", s.getKindleUSBConfig)
+	s.mux.HandleFunc("PUT /api/kindle/usb/config", s.putKindleUSBConfig)
+	s.mux.HandleFunc("POST /api/kindle/send/usb", s.sendKindleUSB)
 	s.mux.HandleFunc("GET /api/events", s.events)
 }
 

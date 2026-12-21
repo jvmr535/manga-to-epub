@@ -12,11 +12,13 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Send,
   X,
 } from 'lucide-react'
 import { api, type ExportFormat, type LibraryIndexEntry } from '~/api/client'
 import { AssembleVolumesModal } from '~/components/AssembleVolumesModal'
 import { FormatBadges } from '~/components/ExportFormatSelector'
+import { SendToKindleModal } from '~/components/SendToKindleModal'
 import { Button, PageHeader } from '~/components/ui'
 import { useI18n } from '~/i18n'
 
@@ -58,6 +60,7 @@ function BibliotecaPage() {
   const [query, setQuery] = useState('')
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
   const [assembleItem, setAssembleItem] = useState<LibraryIndexEntry | null>(null)
+  const [kindleItem, setKindleItem] = useState<LibraryIndexEntry | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -288,6 +291,7 @@ function BibliotecaPage() {
                 )
               }
               onAssemble={() => setAssembleItem(item)}
+              onSendKindle={() => setKindleItem(item)}
             />
           ))}
         </div>
@@ -300,6 +304,14 @@ function BibliotecaPage() {
           onBuilt={() => {
             void api.listLibrary().then(setItems).catch(() => {})
           }}
+        />
+      )}
+
+      {kindleItem && (
+        <SendToKindleModal
+          author={kindleItem.author}
+          workName={kindleItem.workName}
+          onClose={() => setKindleItem(null)}
         />
       )}
     </div>
@@ -328,14 +340,19 @@ interface LibraryCardProps {
   expanded: boolean
   onToggle: () => void
   onAssemble: () => void
+  onSendKindle: () => void
 }
 
-function LibraryCard({ item, expanded, onToggle, onAssemble }: LibraryCardProps) {
+function LibraryCard({ item, expanded, onToggle, onAssemble, onSendKindle }: LibraryCardProps) {
   const { t, fmt } = useI18n()
   const missingVols = findMissingInts(item.volumes)
   const hasVolumes = item.volumes.length > 0
   const hasIssues = item.issues.length > 0
   const hasEpubIssues = (item.epubIssues?.length ?? 0) > 0
+  const hasAnyEpub =
+    (item.epubVolumes?.length ?? 0) > 0 ||
+    hasEpubIssues ||
+    (item.formats?.includes('epub') ?? false)
   const [tab, setTab] = useState<'volumes' | 'issues'>(
     hasVolumes ? 'volumes' : 'issues',
   )
@@ -475,6 +492,23 @@ function LibraryCard({ item, expanded, onToggle, onAssemble }: LibraryCardProps)
           )}
         </div>
       </button>
+
+      {/* Ação rápida sempre visível no card (sem precisar expandir) */}
+      {!expanded && hasAnyEpub && (
+        <div className="flex items-center justify-end border-t border-line pt-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation()
+              onSendKindle()
+            }}
+          >
+            <Send size={13} strokeWidth={1.6} aria-hidden="true" />
+            Enviar p/ Kindle
+          </Button>
+        </div>
+      )}
 
       {/* Expanded details */}
       {expanded && (
@@ -656,12 +690,20 @@ function LibraryCard({ item, expanded, onToggle, onAssemble }: LibraryCardProps)
               </div>
             </div>
           )}
-          {hasIssues && hasEpubIssues && tab === 'volumes' && (
-            <div className="flex items-center justify-end border-t border-line pt-3">
-              <Button variant="secondary" size="sm" onClick={onAssemble}>
-                <Layers size={13} strokeWidth={1.6} aria-hidden="true" />
-                {t.library.assembleButton}
-              </Button>
+          {(hasAnyEpub || (hasIssues && hasEpubIssues && tab === 'volumes')) && (
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
+              {hasAnyEpub && (
+                <Button variant="secondary" size="sm" onClick={onSendKindle}>
+                  <Send size={13} strokeWidth={1.6} aria-hidden="true" />
+                  Enviar p/ Kindle
+                </Button>
+              )}
+              {hasIssues && hasEpubIssues && tab === 'volumes' && (
+                <Button variant="secondary" size="sm" onClick={onAssemble}>
+                  <Layers size={13} strokeWidth={1.6} aria-hidden="true" />
+                  {t.library.assembleButton}
+                </Button>
+              )}
             </div>
           )}
         </div>

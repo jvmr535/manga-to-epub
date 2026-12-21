@@ -19,6 +19,7 @@ import (
 	"manga-to-epub/internal/infra/dialog"
 	"manga-to-epub/internal/infra/httpapi"
 	"manga-to-epub/internal/infra/jobstore"
+	"manga-to-epub/internal/infra/kindle"
 	"manga-to-epub/internal/infra/storage"
 	"manga-to-epub/internal/usecase"
 )
@@ -70,6 +71,8 @@ func main() {
 	}, downloader, history)
 	librarySync := usecase.NewLibrarySync(settings.DownloadDir, history)
 	volumeAssembler := usecase.NewVolumeAssembler(settings.DownloadDir, library, librarySync, storage.Sanitize)
+	kindleRemote := usecase.NewKindleRemote(settings, kindle.NewSMTPSender())
+	kindleUSB := usecase.NewKindleUSB(settings, kindle.NewUSBDetector(), kindle.NewLocalConverter())
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
@@ -104,6 +107,8 @@ func main() {
 		LibrarySync:     librarySync,
 		VolumeAssembler: volumeAssembler,
 		Mounts:          history,
+		KindleRemote:    kindleRemote,
+		KindleUSB:       kindleUSB,
 	})
 
 	srv := &http.Server{Addr: cfg.Addr, Handler: server.Handler()}

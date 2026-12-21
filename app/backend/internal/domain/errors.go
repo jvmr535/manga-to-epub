@@ -23,4 +23,16 @@ var (
 	// ErrBadOrder means a page reorder request didn't match the chapter's pages
 	// on disk (wrong count, unknown/duplicate filename).
 	ErrBadOrder = errors.New("ordem de páginas inválida")
+	// ErrKindleNotConfigured means SMTP settings or password are missing.
+	ErrKindleNotConfigured = errors.New("Kindle (SMTP) não configurado — preencha o e-mail @kindle.com e os dados SMTP")
+	// ErrKindleFileTooLarge means the file exceeds the configured SMTP attachment cap.
+	ErrKindleFileTooLarge = errors.New("arquivo excede o limite de envio por e-mail")
+	// ErrKindleInvalidPath means the file path is invalid or outside the download root.
+	ErrKindleInvalidPath = errors.New("caminho de arquivo inválido ou fora da pasta de downloads")
+	// ErrKindleNotConnected means no USB Kindle device was detected.
+	ErrKindleNotConnected = errors.New("nenhum Kindle detectado — conecte via USB ou informe a pasta manualmente")
+	// ErrKindleConverterMissing means Calibre/KCC was not found for native USB conversion.
+	ErrKindleConverterMissing = errors.New("conversor não encontrado — instale o Calibre ou ative o modo KOReader (EPUB direto)")
+	// ErrKindleNoSpace means the target Kindle device lacks free disk space.
+	ErrKindleNoSpace = errors.New("espaço insuficiente no Kindle para transferir o arquivo")
 )

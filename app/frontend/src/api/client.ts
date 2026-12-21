@@ -927,4 +927,117 @@ export const api = {
       // Falha de rede é o comportamento esperado: o servidor encerrou.
     }
   },
+  // Send to Kindle (Remoto SMTP + USB)
+  listKindleFiles: (author: string, workName: string) =>
+    req<{ files: KindleFileItem[] }>(
+      `/kindle/files?author=${encodeURIComponent(author)}&workName=${encodeURIComponent(workName)}`,
+    ).then((r) => r.files),
+  revealKindleFile: (path: string) =>
+    req<{ ok: boolean }>('/kindle/reveal', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  getKindleSMTP: () => req<KindleSMTPStatus>('/kindle/smtp'),
+  saveKindleSMTP: (payload: KindleSMTPConfig & { password?: string; clearPassword?: boolean }) =>
+    req<KindleSMTPStatus>('/kindle/smtp', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testKindleSMTP: (payload?: KindleSMTPConfig & { password?: string }) =>
+    req<{ ok: boolean; error?: string }>('/kindle/smtp/test', {
+      method: 'POST',
+      body: payload ? JSON.stringify(payload) : undefined,
+    }),
+  sendKindleRemote: (filePaths: string[], optimize = false) =>
+    req<{ results: KindleSendItemResult[] }>('/kindle/send/remote', {
+      method: 'POST',
+      body: JSON.stringify({ filePaths, optimize }),
+    }).then((r) => r.results),
+  getKindleUSBDevices: () =>
+    req<{ devices: KindleDevice[]; converters: KindleConverterInfo[] }>('/kindle/usb/devices'),
+  getKindleUSBConfig: () => req<KindleUSBConfig>('/kindle/usb/config'),
+  saveKindleUSBConfig: (cfg: KindleUSBConfig) =>
+    req<KindleUSBConfig>('/kindle/usb/config', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    }),
+  sendKindleUSB: (payload: KindleUSBTransferRequest) =>
+    req<{ results: KindleUSBItemResult[] }>('/kindle/send/usb', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then((r) => r.results),
+}
+
+export interface KindleFileItem {
+  path: string
+  name: string
+  kind: 'volume' | 'issue'
+  sizeBytes: number
+}
+
+export interface KindleSMTPConfig {
+  kindleEmail: string
+  fromEmail: string
+  smtpHost: string
+  smtpPort: number
+  smtpUser: string
+  security: 'starttls' | 'tls' | 'none'
+  maxFileMB: number
+}
+
+export interface KindleSMTPStatus extends KindleSMTPConfig {
+  passwordConfigured: boolean
+}
+
+export interface KindleSendItemResult {
+  filePath: string
+  fileName: string
+  sizeBytes: number
+  sentBytes?: number
+  optimized?: boolean
+  status: 'sent' | 'failed' | 'skipped_too_large'
+  error?: string
+}
+
+export interface KindleDevice {
+  id: string
+  name: string
+  mountPath: string
+  docsPath: string
+  freeBytes: number
+  totalBytes: number
+  transport: 'usb_mass_storage' | 'manual'
+}
+
+export interface KindleConverterInfo {
+  id: 'calibre' | 'kcc'
+  name: string
+  path: string
+  available: boolean
+}
+
+export interface KindleUSBConfig {
+  mode: 'convert' | 'raw_epub'
+  converter: 'calibre' | 'kcc'
+  outputFormat: 'azw3' | 'mobi' | 'epub'
+  folderLayout: 'author_work' | 'flat'
+  overwrite: boolean
+  customMount: string
+}
+
+export interface KindleUSBTransferRequest {
+  mountPath?: string
+  filePaths: string[]
+  mode?: 'convert' | 'raw_epub'
+  overwrite?: boolean
+}
+
+export interface KindleUSBItemResult {
+  sourcePath: string
+  destPath?: string
+  fileName: string
+  sizeBytes: number
+  format: string
+  status: 'copied' | 'converted_and_copied' | 'skipped_exists' | 'failed'
+  error?: string
 }
