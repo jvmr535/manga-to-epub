@@ -66,13 +66,14 @@ func (j Job) Pending() int {
 type EventType string
 
 const (
-	EventProgress     EventType = "progress"
-	EventChapterStart EventType = "chapter_start"
-	EventChapterDone  EventType = "chapter_done"
-	EventJobDone       EventType = "job_done"
-	EventBuildProgress EventType = "build_progress"
-	EventEpubDone      EventType = "epub_done"
-	EventError         EventType = "error"
+	EventProgress       EventType = "progress"
+	EventChapterStart   EventType = "chapter_start"
+	EventChapterDone    EventType = "chapter_done"
+	EventJobDone        EventType = "job_done"
+	EventBuildProgress  EventType = "build_progress"
+	EventBuildJobUpdate EventType = "build_job_update"
+	EventEpubDone       EventType = "epub_done"
+	EventError          EventType = "error"
 )
 
 // Event is a single SSE progress message.
@@ -86,4 +87,5 @@ type Event struct {
 	Phase         string    `json:"phase,omitempty"`
 	Percent       int       `json:"percent,omitempty"`
 	Message       string    `json:"message,omitempty"`
+	BuildJob      *BuildJob `json:"buildJob,omitempty"`
 }

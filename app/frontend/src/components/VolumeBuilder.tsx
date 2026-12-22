@@ -30,7 +30,8 @@ import {
   PREFIX_OPTIONS,
   formatVolumeName,
   reformatVolumeName,
-  volumeNameExample,
+  splitChaptersInHalf,
+  splitVolumeName,
   type VolumeNameFormat,
 } from '~/lib/volumeName'
 import {
@@ -451,6 +452,47 @@ export function VolumeBuilder({
     setVolumes(newVols)
     setCurrentVolIdx(newIdx)
     setTargetVolId(newVols[newIdx]?.id ?? '')
+  }
+
+  function splitVolume(id: string) {
+    const idx = volumes.findIndex((v) => v.id === id)
+    if (idx === -1) return
+    const target = volumes[idx]
+    if (target.chapters.length < 2) return
+
+    const sorted = [...target.chapters].sort(
+      (a, b) => parseFloat(a.number) - parseFloat(b.number),
+    )
+    const [firstHalf, secondHalf] = splitChaptersInHalf(sorted)
+    const [name1, name2] = splitVolumeName(target.name)
+    const [label1, label2] = target.label
+      ? splitVolumeName(target.label)
+      : [undefined, undefined]
+
+    const part1: Volume = {
+      id: nextVolId(),
+      name: name1,
+      label: label1,
+      chapters: firstHalf,
+      coverImage: target.coverImage,
+    }
+    const part2: Volume = {
+      id: nextVolId(),
+      name: name2,
+      label: label2,
+      chapters: secondHalf,
+      coverImage: target.coverImage,
+    }
+
+    const newVols = [
+      ...volumes.slice(0, idx),
+      part1,
+      part2,
+      ...volumes.slice(idx + 1),
+    ]
+    setVolumes(newVols)
+    setCurrentVolIdx(idx)
+    setTargetVolId(part1.id)
   }
 
   function renameVolume(id: string, name: string) {
@@ -1179,6 +1221,7 @@ export function VolumeBuilder({
                   }
                   onCoverChange={(url) => setCover(currentVol.id, url)}
                   onRemove={() => removeVolume(currentVol.id)}
+                  onSplit={() => splitVolume(currentVol.id)}
                   onPullNext={(n) => pullNext(currentVol.id, n)}
                 />
               )}

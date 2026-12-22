@@ -37,27 +37,42 @@ function prefixString(prefix: VolumePrefix): string {
   return ''
 }
 
-function numberString(num: number, digits: VolumeDigits): string {
-  return digits === 1 ? String(num) : String(num).padStart(digits, '0')
+/**
+ * Extrai o primeiro número (inteiro ou decimal, ex.: "2", "002.1") de um texto.
+ */
+function parseNumberString(s: string): number | null {
+  const m = s.match(/\d+(?:\.\d+)?/)
+  return m ? parseFloat(m[0]) : null
+}
+
+/** Formata um número de volume preservando a parte decimal (ex.: 2.1 → "002.1"). */
+export function formatVolumeNumber(
+  num: number,
+  digits: VolumeDigits,
+): string {
+  const [intPart, decPart] = String(num).split('.')
+  const paddedInt =
+    digits === 1 ? intPart : intPart.padStart(digits, '0')
+  return decPart !== undefined ? `${paddedInt}.${decPart}` : paddedInt
 }
 
 /** Gera o nome de um volume a partir do seu número (1-based) e do formato. */
 export function formatVolumeName(num: number, fmt: VolumeNameFormat): string {
-  return prefixString(fmt.prefix) + numberString(num, fmt.digits)
+  return prefixString(fmt.prefix) + formatVolumeNumber(num, fmt.digits)
 }
 
 /**
  * Reaplica o formato a um nome já existente preservando o número intrínseco
- * (ex.: o volume 15 da fonte continua 15, só muda prefixo/zeros à esquerda).
- * Nomes sem dígitos (rótulos livres) ficam intactos.
+ * (ex.: o volume 15 da fonte continua 15, e 2.1 continua 2.1 — só muda
+ * prefixo/zeros à esquerda). Nomes sem dígitos (rótulos livres) ficam intactos.
  */
 export function reformatVolumeName(
   name: string,
   fmt: VolumeNameFormat,
 ): string {
-  const m = name.match(/\d+/)
-  if (!m) return name
-  return formatVolumeName(parseInt(m[0], 10), fmt)
+  const num = parseNumberString(name)
+  if (num === null) return name
+  return formatVolumeName(num, fmt)
 }
 
 /** Exemplo mostrado no seletor: "Manga 001", "Manga V001", etc. */
@@ -67,12 +82,31 @@ export function volumeNameExample(fmt: VolumeNameFormat): string {
 
 /**
  * Número intrínseco de um volume a partir do seu nome ("001", "Volume 01",
- * "V15" → 1, 1, 15). Independe de prefixo/zeros à esquerda — serve para casar o
- * mesmo volume entre a seleção pendente e a pasta em disco. null = sem dígitos.
+ * "V15", "002.1" → 1, 1, 15, 2.1). Independe de prefixo/zeros à esquerda —
+ * serve para casar o mesmo volume entre a seleção pendente e a pasta em disco.
+ * null = sem dígitos.
  */
 export function volumeNumber(name: string): number | null {
-  const m = name.match(/\d+/)
-  return m ? parseInt(m[0], 10) : null
+  return parseNumberString(name)
+}
+
+/**
+ * Gera os dois nomes ao dividir um volume ao meio (ex.: "002" → ["002.1", "002.2"],
+ * "Volume 2" → ["Volume 2.1", "Volume 2.2"], "V02" → ["V02.1", "V02.2"]).
+ */
+export function splitVolumeName(name: string): [string, string] {
+  const trimmed = name.trim()
+  return [`${trimmed}.1`, `${trimmed}.2`]
+}
+
+/**
+ * Divide uma lista de capítulos ao meio:
+ * - Par (ex.: 10): 5 na primeira metade, 5 na segunda.
+ * - Ímpar (ex.: 11): 6 na primeira metade (ceil), 5 na segunda (floor).
+ */
+export function splitChaptersInHalf<T>(chapters: T[]): [T[], T[]] {
+  const mid = Math.ceil(chapters.length / 2)
+  return [chapters.slice(0, mid), chapters.slice(mid)]
 }
 
 /**

@@ -165,6 +165,26 @@ export interface BuildProgress {
   percent: number // 0..100
 }
 
+export interface BuildJob {
+  id: string
+  kind: 'assemble' | 'export' | string
+  author?: string
+  workName: string
+  volumeCount: number
+  format: ExportFormat
+  status: JobStatus
+  phase?: string
+  label?: string
+  current?: number
+  total?: number
+  percent?: number
+  files?: string[]
+  skippedChapters?: string[]
+  error?: string
+  createdAt: string
+  finishedAt?: string
+}
+
 export interface ChaptersResponse {
   manga: MangaInfo
   chapters: Chapter[]
@@ -327,6 +347,7 @@ export type DownloadEventType =
   | 'chapter_start'
   | 'chapter_done'
   | 'build_progress'
+  | 'build_job_update'
   | 'job_done'
   | 'epub_done'
   | 'error'
@@ -341,6 +362,7 @@ export interface DownloadEvent {
   phase?: string
   percent?: number
   message?: string
+  buildJob?: BuildJob
 }
 
 /** Formato global do nome dos volumes (persistido no SQLite do backend). */
@@ -929,6 +951,21 @@ export const api = {
     }
     return finalResult
   },
+  // ── Fila de montagem em background ───────────────────────────────────────────
+  /** Lista montagens ativas, na fila e recentemente concluídas. */
+  listBuilds: () => req<BuildJob[]>('/builds'),
+  /** Adiciona uma montagem de volumes na fila em background (retorna 202 imediatamente). */
+  enqueueAssemble: (body: VolumeBuildRequest) =>
+    req<BuildJob>('/builds/assemble', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Cancela uma montagem ativa ou na fila. */
+  cancelBuild: (id: string) =>
+    req<void>(`/builds/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** Limpa montagens concluídas/falhas/canceladas da fila. */
+  clearBuildHistory: () =>
+    req<{ removed: number }>('/builds', { method: 'DELETE' }),
   // ── Editor "Consertar da pasta" (pasta de mangá arbitrária no disco) ──────────
   /** Abre o seletor nativo e devolve a pasta escolhida ("" se cancelado). */
   folderPick: () =>
@@ -1097,7 +1134,7 @@ export interface KindleDevice {
   docsPath: string
   freeBytes: number
   totalBytes: number
-  transport: 'usb_mass_storage' | 'manual'
+  transport: 'usb_mass_storage' | 'mtp' | 'manual'
 }
 
 export interface KindleConverterInfo {

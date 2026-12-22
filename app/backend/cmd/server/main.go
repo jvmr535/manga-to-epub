@@ -71,6 +71,8 @@ func main() {
 	}, downloader, history)
 	librarySync := usecase.NewLibrarySync(settings.DownloadDir, history)
 	volumeAssembler := usecase.NewVolumeAssembler(settings.DownloadDir, library, librarySync, storage.Sanitize)
+	buildQueue := usecase.NewBuildQueue(volumeAssembler, bus)
+	usecase.WithBuildQueue(buildQueue)(downloader)
 	kindleRemote := usecase.NewKindleRemote(settings, kindle.NewSMTPSender())
 	kindleUSB := usecase.NewKindleUSB(settings, kindle.NewUSBDetector(), kindle.NewLocalConverter())
 
@@ -94,18 +96,19 @@ func main() {
 	}
 
 	server := httpapi.New(httpapi.Deps{
-		Library:      library,
-		Downloads:    downloader,
-		Settings:     settings,
-		Events:       bus,
-		Host:         mangadex.APIHost,
-		Quit:         quit,
-		Files:        store,
-		Editor:       editor,
-		FolderEditor: folderEditor,
+		Library:         library,
+		Downloads:       downloader,
+		Settings:        settings,
+		Events:          bus,
+		Host:            mangadex.APIHost,
+		Quit:            quit,
+		Files:           store,
+		Editor:          editor,
+		FolderEditor:    folderEditor,
 		Epub:            epubGen,
 		LibrarySync:     librarySync,
 		VolumeAssembler: volumeAssembler,
+		BuildQueue:      buildQueue,
 		Mounts:          history,
 		KindleRemote:    kindleRemote,
 		KindleUSB:       kindleUSB,

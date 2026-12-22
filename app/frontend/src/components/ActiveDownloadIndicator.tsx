@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { AlertTriangle, BookOpen, CheckCircle2, Layers, Loader2, X } from 'lucide-react'
-import { api, type BuildProgress, type JobSummary } from '~/api/client'
+import { api, type BuildJob, type BuildProgress, type JobSummary } from '~/api/client'
 import { useDownloadEvents } from '~/api/events'
 
 interface LiveActivity {
@@ -36,7 +36,24 @@ export interface LiveError {
  */
 export function HeaderDownloadBadge() {
   const [activity, setActivity] = useState<LiveActivity | null>(null)
+  const [activeBuild, setActiveBuild] = useState<BuildJob | null>(null)
+  const [queuedBuildCount, setQueuedBuildCount] = useState(0)
   const [failedCount, setFailedCount] = useState(0)
+
+  const syncBuilds = () => {
+    api
+      .listBuilds()
+      .then((builds) => {
+        const active = builds.filter(
+          (b) => b.status === 'running' || b.status === 'queued',
+        )
+        const current =
+          active.find((b) => b.status === 'running') ?? active[0] ?? null
+        setActiveBuild(current)
+        setQueuedBuildCount(Math.max(0, active.length - 1))
+      })
+      .catch(() => {})
+  }
 
   const syncJobs = () => {
     api
@@ -71,11 +88,28 @@ export function HeaderDownloadBadge() {
 
   useEffect(() => {
     syncJobs()
-    const id = setInterval(syncJobs, 15_000)
+    syncBuilds()
+    const id = setInterval(() => {
+      syncJobs()
+      syncBuilds()
+    }, 15_000)
     return () => clearInterval(id)
   }, [])
 
   useDownloadEvents((e) => {
+    if (e.type === 'build_job_update') {
+      if (e.buildJob) {
+        const bj = e.buildJob
+        if (bj.status === 'running') {
+          setActiveBuild(bj)
+        } else {
+          syncBuilds()
+        }
+      } else {
+        syncBuilds()
+      }
+      return
+    }
     if (e.type === 'chapter_start') {
       setActivity((prev) => ({
         jobId: e.jobId,
@@ -118,7 +152,24 @@ export function HeaderDownloadBadge() {
     }
   })
 
+  const buildPill = activeBuild ? (
+    <Link
+      to="/downloads"
+      className="hidden items-center gap-1.5 rounded-lg border border-amber-700/60 bg-amber-950/60 px-2.5 py-1.5 font-mono text-[11px] font-medium text-amber-300 transition hover:bg-amber-900/50 sm:flex"
+      title={`${activeBuild.workName} — ${activeBuild.label || 'Montando…'}`}
+    >
+      <Layers size={12} className="shrink-0 animate-pulse" aria-hidden="true" />
+      <span className="max-w-[140px] truncate">
+        {activeBuild.status === 'running'
+          ? `Montando ${Math.round(activeBuild.percent ?? 0)}%`
+          : 'Montagem na fila'}
+        {queuedBuildCount > 0 ? ` (+${queuedBuildCount})` : ''}
+      </span>
+    </Link>
+  ) : null
+
   if (!activity) {
+    if (buildPill) return buildPill
     if (failedCount === 0) return null
     return (
       <Link
@@ -144,22 +195,25 @@ export function HeaderDownloadBadge() {
       : `${activity.completedChapters}/${activity.totalChapters}`
 
   return (
-    <Link
-      to="/downloads"
-      className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-medium transition sm:flex ${
-        isBuilding
-          ? 'border-amber-700/60 bg-amber-950/60 text-amber-300 hover:bg-amber-900/50'
-          : 'border-sky-700/60 bg-sky-950/60 text-sky-300 hover:bg-sky-900/50'
-      }`}
-      title={`${activity.title} — ${activity.buildLabel || label}`}
-    >
-      {isBuilding ? (
-        <Layers size={12} className="shrink-0 animate-pulse" aria-hidden="true" />
-      ) : (
-        <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden="true" />
-      )}
-      <span className="max-w-[140px] truncate">{label}</span>
-    </Link>
+    <div className="hidden items-center gap-1.5 sm:flex">
+      <Link
+        to="/downloads"
+        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-medium transition ${
+          isBuilding
+            ? 'border-amber-700/60 bg-amber-950/60 text-amber-300 hover:bg-amber-900/50'
+            : 'border-sky-700/60 bg-sky-950/60 text-sky-300 hover:bg-sky-900/50'
+        }`}
+        title={`${activity.title} — ${activity.buildLabel || label}`}
+      >
+        {isBuilding ? (
+          <Layers size={12} className="shrink-0 animate-pulse" aria-hidden="true" />
+        ) : (
+          <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden="true" />
+        )}
+        <span className="max-w-[140px] truncate">{label}</span>
+      </Link>
+      {!isBuilding && buildPill}
+    </div>
   )
 }
 

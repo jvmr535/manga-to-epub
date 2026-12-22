@@ -204,15 +204,43 @@ func (u *KindleUSB) Transfer(ctx context.Context, req domain.KindleUSBTransferRe
 		item.Format = outFormat
 
 		// Ensure we never write inside system/
+		relDestDir := "documents"
 		destDir := target.DocsPath
 		if cfg.FolderLayout == "author_work" {
 			if rel, relErr := filepath.Rel(root, safePath); relErr == nil {
 				parts := strings.Split(rel, string(filepath.Separator))
 				if len(parts) >= 3 {
-					destDir = filepath.Join(target.DocsPath, sanitizeSegment(parts[0]), sanitizeSegment(parts[1]))
+					authorSeg := sanitizeSegment(parts[0])
+					workSeg := sanitizeSegment(parts[1])
+					relDestDir = "documents/" + authorSeg + "/" + workSeg
+					destDir = filepath.Join(target.DocsPath, authorSeg, workSeg)
 				}
 			}
 		}
+
+		if target.Transport == "mtp" {
+			mtpDest, skipped, mtpErr := kindle.TransferMTP(ctx, fileToCopy, relDestDir, item.FileName, overwrite)
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
+			}
+			if mtpErr != nil {
+				item.Status = "failed"
+				item.Error = mtpErr.Error()
+				results = append(results, item)
+				continue
+			}
+			item.DestPath = mtpDest
+			if skipped {
+				item.Status = "skipped_exists"
+			} else if mode == "convert" {
+				item.Status = "converted_and_copied"
+			} else {
+				item.Status = "copied"
+			}
+			results = append(results, item)
+			continue
+		}
+
 		destPath := filepath.Join(destDir, item.FileName)
 		if strings.Contains(strings.ToLower(filepath.ToSlash(destPath)), "/system/") {
 			if tempDir != "" {

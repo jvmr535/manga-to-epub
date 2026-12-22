@@ -51,6 +51,7 @@ import {
   ActiveDownloadBanner,
   type LiveError,
 } from '~/components/ActiveDownloadIndicator'
+import { BuildQueuePanel } from '~/components/BuildQueuePanel'
 import { ConfirmDialog } from '~/components/ConfirmDialog'
 import { EpubExportModal } from '~/components/EpubExportModal'
 import {
@@ -642,6 +643,9 @@ function DownloadsPage() {
             }
             onClearErrors={() => setLiveErrors([])}
           />
+
+          {/* Fila global de montagens em background (EPUB / PDF) */}
+          <BuildQueuePanel />
 
           {/* Por que demora: ritmo calmo para não tomar bloqueio */}
           {activeCount > 0 && <PaceNote />}

@@ -50,6 +50,9 @@ func (d *USBDetector) Detect(ctx context.Context) ([]domain.KindleDevice, error)
 			Transport:  "usb_mass_storage",
 		})
 	}
+	if len(devices) == 0 {
+		devices = append(devices, DetectMTPKindles(ctx)...)
+	}
 	return devices, nil
 }
 

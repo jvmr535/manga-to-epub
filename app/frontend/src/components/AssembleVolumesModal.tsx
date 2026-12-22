@@ -9,7 +9,9 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  Scissors,
   Search,
+  Undo2,
   X,
 } from 'lucide-react'
 import {
@@ -27,7 +29,13 @@ import { ExportFormatSelector } from '~/components/ExportFormatSelector'
 import { Button } from '~/components/ui'
 import { useI18n } from '~/i18n'
 import { setExportFormat, useExportFormat } from '~/lib/exportFormatStore'
+import { splitChaptersInHalf, splitVolumeName } from '~/lib/volumeName'
 import { thumbSrc } from '~/utils/img'
+
+interface DisplayVolumeItem extends VolumeAssemblyItem {
+  parentNumber?: string
+  parentLabel?: string
+}
 
 interface AssembleVolumesModalProps {
   item: LibraryIndexEntry
@@ -72,6 +80,7 @@ export function AssembleVolumesModal({
   const [analyzing, setAnalyzing] = useState(false)
   const [plan, setPlan] = useState<VolumeAssemblyPlan | null>(null)
   const [selectedVols, setSelectedVols] = useState<Set<string>>(() => new Set())
+  const [splitVols, setSplitVols] = useState<Set<string>>(() => new Set())
 
   const [building, setBuilding] = useState(false)
   const [buildProgress, setBuildProgress] = useState<BuildProgress | null>(null)
@@ -106,6 +115,7 @@ export function AssembleVolumesModal({
         lang: targetLang,
       })
       setPlan(res)
+      setSplitVols(new Set())
       // Pre-select complete volumes that do not already exist in Volumes/
       const initial = new Set<string>()
       for (const v of res.volumes) {
@@ -178,6 +188,51 @@ export function AssembleVolumesModal({
     }
   }
 
+  const displayVolumes = useMemo<DisplayVolumeItem[]>(() => {
+    if (!plan) return []
+    const out: DisplayVolumeItem[] = []
+    for (const v of plan.volumes) {
+      if (splitVols.has(v.number) && v.localChapters.length >= 2) {
+        const [firstHalf, secondHalf] = splitChaptersInHalf(v.localChapters)
+        const [num1, num2] = splitVolumeName(v.number)
+        const [label1, label2] = splitVolumeName(v.label)
+        const [tag1, tag2] = splitVolumeName(v.tag)
+        const existingSet = new Set(plan.existingVolumes)
+        out.push(
+          {
+            ...v,
+            number: num1,
+            label: label1,
+            tag: tag1,
+            localChapters: firstHalf,
+            expectedChapters: firstHalf,
+            missingChapters: [],
+            status: v.status,
+            alreadyExists: existingSet.has(num1),
+            parentNumber: v.number,
+            parentLabel: v.label,
+          },
+          {
+            ...v,
+            number: num2,
+            label: label2,
+            tag: tag2,
+            localChapters: secondHalf,
+            expectedChapters: secondHalf,
+            missingChapters: [],
+            status: v.status,
+            alreadyExists: existingSet.has(num2),
+            parentNumber: v.number,
+            parentLabel: v.label,
+          },
+        )
+      } else {
+        out.push(v)
+      }
+    }
+    return out
+  }, [plan, splitVols])
+
   function toggleVol(num: string) {
     setSelectedVols((prev) => {
       const next = new Set(prev)
@@ -187,11 +242,43 @@ export function AssembleVolumesModal({
     })
   }
 
+  function handleSplitVol(num: string) {
+    const [num1, num2] = splitVolumeName(num)
+    setSplitVols((prev) => {
+      const next = new Set(prev)
+      next.add(num)
+      return next
+    })
+    setSelectedVols((prev) => {
+      const next = new Set(prev)
+      if (next.delete(num)) {
+        next.add(num1)
+        next.add(num2)
+      }
+      return next
+    })
+  }
+
+  function handleUnsplitVol(parentNum: string) {
+    const [num1, num2] = splitVolumeName(parentNum)
+    setSplitVols((prev) => {
+      const next = new Set(prev)
+      next.delete(parentNum)
+      return next
+    })
+    setSelectedVols((prev) => {
+      const next = new Set(prev)
+      const hadAny = next.delete(num1) || next.delete(num2)
+      if (hadAny) next.add(parentNum)
+      return next
+    })
+  }
+
   function selectAllReady() {
     if (!plan) return
     setSelectedVols(
       new Set(
-        plan.volumes
+        displayVolumes
           .filter((v) => v.status === 'complete' && !v.alreadyExists)
           .map((v) => v.number),
       ),
@@ -233,46 +320,29 @@ export function AssembleVolumesModal({
   async function handleBuild() {
     if (!plan || selectedVols.size === 0) return
     setBuilding(true)
-    setBuildProgress({
-      phase: 'reading',
-      label: t.library.assembleBuilding,
-      current: 0,
-      total: selectedVols.size,
-      percent: 0,
-    })
     setError(null)
     setBuildMsg(null)
     try {
-      const chosen = plan.volumes.filter(
+      const chosen = displayVolumes.filter(
         (v) => selectedVols.has(v.number) && v.localChapters.length > 0,
       )
-      const res = await api.buildAssembleVolumesStream(
-        {
-          author: item.author,
-          workName: item.workName,
-          volumes: chosen.map((v) => ({
-            number: v.number,
-            label: v.label,
-            chapters: v.localChapters,
-          })),
-          direction: 'ltr',
-          format: exportFormat,
-          metadata: plan.manga,
-        },
-        (p) => {
-          setBuildProgress(p)
-        },
-      )
+      await api.enqueueAssemble({
+        author: item.author,
+        workName: item.workName,
+        volumes: chosen.map((v) => ({
+          number: v.number,
+          label: v.label,
+          chapters: v.localChapters,
+        })),
+        direction: 'ltr',
+        format: exportFormat,
+        metadata: plan.manga,
+      })
       setBuildMsg(
-        fmt(t.library.assembleSuccess, {
-          count: res.count,
-          files: res.files.join(', '),
-        }),
+        `Montagem de ${chosen.length} ${chosen.length === 1 ? 'volume' : 'volumes'} adicionada à fila em background! Você pode fechar esta janela ou continuar navegando.`,
       )
+      setSelectedVols(new Set())
       onBuilt()
-      if (selectedMatch) {
-        await runAnalyze(source, selectedMatch.slug, lang)
-      }
     } catch (e) {
       setError(errMsg(e))
     } finally {
@@ -432,9 +502,18 @@ export function AssembleVolumesModal({
             </div>
           )}
           {buildMsg && (
-            <div className="flex items-start gap-2 rounded-md border border-emerald-700/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-              <CheckCircle2 size={15} className="mt-0.5 shrink-0" />
-              <span>{buildMsg}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-700/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+              <span className="flex items-start gap-2">
+                <CheckCircle2 size={15} className="mt-0.5 shrink-0" />
+                <span>{buildMsg}</span>
+              </span>
+              <Link
+                to="/downloads"
+                onClick={onClose}
+                className="shrink-0 font-semibold underline underline-offset-2 hover:text-ink"
+              >
+                {t.library.assembleGoToDownloads}
+              </Link>
             </div>
           )}
           {downloadMsg && (
@@ -617,13 +696,23 @@ export function AssembleVolumesModal({
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {plan.volumes.map((vol) => (
+                  {displayVolumes.map((vol) => (
                     <VolumePlanRow
                       key={vol.number}
                       vol={vol}
                       selected={selectedVols.has(vol.number)}
                       downloading={downloadingMissing === vol.number}
                       onToggle={() => toggleVol(vol.number)}
+                      onSplit={
+                        !vol.parentNumber && vol.localChapters.length >= 2
+                          ? () => handleSplitVol(vol.number)
+                          : undefined
+                      }
+                      onUnsplit={
+                        vol.parentNumber
+                          ? () => handleUnsplitVol(vol.parentNumber!)
+                          : undefined
+                      }
                       onDownloadMissing={() =>
                         void handleDownloadMissing(vol.missingChapters, vol.number)
                       }
@@ -673,12 +762,16 @@ function VolumePlanRow({
   selected,
   downloading,
   onToggle,
+  onSplit,
+  onUnsplit,
   onDownloadMissing,
 }: {
-  vol: VolumeAssemblyItem
+  vol: DisplayVolumeItem
   selected: boolean
   downloading: boolean
   onToggle: () => void
+  onSplit?: () => void
+  onUnsplit?: () => void
   onDownloadMissing: () => void
 }) {
   const { t, fmt } = useI18n()
@@ -733,23 +826,52 @@ function VolumePlanRow({
           )}
         </label>
 
-        {vol.missingChapters.length > 0 && (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={downloading}
-            onClick={onDownloadMissing}
-          >
-            {downloading ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : (
-              <Download size={12} />
-            )}
-            {fmt(t.library.assembleDownloadMissing, {
-              count: vol.missingChapters.length,
-            })}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onSplit && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onSplit}
+              title={fmt(t.library.assembleSplitVolumeTitle, {
+                first: splitVolumeName(vol.label)[0],
+                second: splitVolumeName(vol.label)[1],
+              })}
+            >
+              <Scissors size={12} />
+              {t.library.assembleSplitVolume}
+            </Button>
+          )}
+          {onUnsplit && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onUnsplit}
+              title={fmt(t.library.assembleUnsplitVolumeTitle, {
+                name: vol.parentLabel ?? vol.parentNumber ?? '',
+              })}
+            >
+              <Undo2 size={12} />
+              {t.library.assembleUnsplitVolume}
+            </Button>
+          )}
+          {vol.missingChapters.length > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={downloading}
+              onClick={onDownloadMissing}
+            >
+              {downloading ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Download size={12} />
+              )}
+              {fmt(t.library.assembleDownloadMissing, {
+                count: vol.missingChapters.length,
+              })}
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="mt-2 space-y-1.5 pl-6 text-[11px]">

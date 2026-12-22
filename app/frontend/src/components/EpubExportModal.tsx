@@ -58,7 +58,7 @@ export function EpubExportModal({
       aria-modal="true"
       aria-label={`Exportar ${label} — ${title}`}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !loading) onClose()
+        if (e.target === e.currentTarget) onClose()
       }}
     >
       <div className="w-full max-w-md space-y-5 rounded-2xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl">
@@ -82,9 +82,8 @@ export function EpubExportModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={loading}
             aria-label="Fechar"
-            className="rounded-lg p-1 text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-40"
+            className="rounded-lg p-1 text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-200"
           >
             <X size={16} />
           </button>
@@ -142,8 +141,7 @@ export function EpubExportModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={loading}
-            className="rounded-lg border border-neutral-800 px-3.5 py-2 text-xs text-neutral-400 transition-colors hover:bg-neutral-900 hover:text-neutral-200 disabled:opacity-40"
+            className="rounded-lg border border-neutral-800 px-3.5 py-2 text-xs text-neutral-400 transition-colors hover:bg-neutral-900 hover:text-neutral-200"
           >
             {result ? 'Fechar' : 'Cancelar'}
           </button>

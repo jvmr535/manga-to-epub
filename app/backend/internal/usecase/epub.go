@@ -5,15 +5,96 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"manga-to-epub/internal/domain"
 	"manga-to-epub/internal/infra/epub"
 	"manga-to-epub/internal/infra/pdf"
 )
 
-const metadataFileName = "metadata.json"
+const (
+	metadataFileName = "metadata.json"
+	maxBuildWorkers  = 4
+)
+
+// buildWorkers calcula quantos workers usar em paralelo para montagem de
+// volumes/capítulos, limitado pelos núcleos disponíveis e por maxBuildWorkers
+// para equilibrar velocidade e uso de memória.
+func buildWorkers(total int) int {
+	if total <= 1 {
+		return 1
+	}
+	w := runtime.GOMAXPROCS(0)
+	if w > maxBuildWorkers {
+		w = maxBuildWorkers
+	}
+	if w < 2 {
+		w = 2
+	}
+	if total < w {
+		return total
+	}
+	return w
+}
+
+// unitProgressReporter agrega o progresso de múltiplas unidades montadas em
+// paralelo em um único percentual global (0..100) sem regressões.
+type unitProgressReporter struct {
+	mu      sync.Mutex
+	total   int
+	pcts    []int
+	lastPct int
+	fn      func(domain.ExportProgress)
+}
+
+func newUnitProgressReporter(total int, fn func(domain.ExportProgress)) *unitProgressReporter {
+	if total <= 0 {
+		total = 1
+	}
+	return &unitProgressReporter{
+		total:   total,
+		pcts:    make([]int, total),
+		lastPct: -1,
+		fn:      fn,
+	}
+}
+
+func (r *unitProgressReporter) report(idx int, phase, label string, current, total, unitPct int) {
+	if r == nil || r.fn == nil {
+		return
+	}
+	if unitPct < 0 {
+		unitPct = 0
+	}
+	if unitPct > 100 {
+		unitPct = 100
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if idx >= 0 && idx < len(r.pcts) && unitPct > r.pcts[idx] {
+		r.pcts[idx] = unitPct
+	}
+	sum := 0
+	for _, p := range r.pcts {
+		sum += p
+	}
+	overall := sum / r.total
+	if overall < r.lastPct {
+		overall = r.lastPct
+	}
+	r.lastPct = overall
+
+	r.fn(domain.ExportProgress{
+		Phase:   phase,
+		Label:   label,
+		Current: current,
+		Total:   total,
+		Percent: overall,
+	})
+}
 
 // EpubStore provides read-only access to manga folders and page images for EPUB export.
 type EpubStore interface {
@@ -30,6 +111,7 @@ type EpubGenerator struct {
 	storeFor func(root string) EpubStore
 	jobs     JobLister
 	sanitize func(string) string
+	metaMu   sync.Mutex
 }
 
 // NewEpubGenerator builds an EpubGenerator backed by a central store and a factory
@@ -58,6 +140,8 @@ func (g *EpubGenerator) cleanName(s string) string {
 // SaveMetadata persists the manga's metadata next to its downloaded chapters so
 // later exports from "Meus Mangás" still include full Calibre metadata.
 func (g *EpubGenerator) SaveMetadata(title string, meta domain.Manga) error {
+	g.metaMu.Lock()
+	defer g.metaMu.Unlock()
 	tree, err := g.store.ScanManga(title)
 	if err != nil {
 		return err
@@ -238,36 +322,22 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 		return c.Folder == opts.Chapter || c.Number == opts.Chapter
 	}
 
-	emitProgress := func(phase, label string, current, total, percent int) {
-		if opts.OnProgress == nil {
-			return
-		}
-		if percent < 0 {
-			percent = 0
-		}
-		if percent > 100 {
-			percent = 100
-		}
-		opts.OnProgress(domain.ExportProgress{
-			Phase:   phase,
-			Label:   label,
-			Current: current,
-			Total:   total,
-			Percent: percent,
-		})
-	}
+	var reporter *unitProgressReporter
 
-	writeBook := func(title, seriesIndex string, chapters []epub.Chapter) error {
+	writeBook := func(taskIdx int, title, seriesIndex string, chapters []epub.Chapter) ([]string, error) {
 		totalPages := 0
 		for _, ch := range chapters {
 			totalPages += len(ch.Pages)
 		}
 		if totalPages == 0 {
-			return nil
+			return nil, nil
 		}
 		cleanTitle := g.cleanName(title)
 		// Layout: <LibraryRoot>/<Author>/<Work (EN)>/<Volumes|Issues>/<Title> - <Author>.<epub|pdf>
-		if wantEpub {
+		var epubFile, pdfFile string
+		var epubErr, pdfErr error
+
+		runEpub := func() {
 			fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
 			outPath := filepath.Join(outRoot, fileName)
 
@@ -284,7 +354,7 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 			if wantPDF {
 				epubEnd = 60
 			}
-			emitProgress("epub", fmt.Sprintf("Montando %s (EPUB)…", title), 0, totalPages, epubStart)
+			reporter.report(taskIdx, "epub", fmt.Sprintf("Montando %s (EPUB)…", title), 0, totalPages, epubStart)
 
 			cfg := epub.BookConfig{
 				ID:          id,
@@ -305,23 +375,24 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 						return
 					}
 					pct := epubStart + (cur*(epubEnd-epubStart))/tot
-					emitProgress("epub", fmt.Sprintf("Montando %s (EPUB) — pág. %d/%d", title, cur, tot), cur, tot, pct)
+					reporter.report(taskIdx, "epub", fmt.Sprintf("Montando %s (EPUB) — pág. %d/%d", title, cur, tot), cur, tot, pct)
 				},
 			}
 			if err := epub.WriteFile(outPath, cfg); err != nil {
-				return err
+				epubErr = err
+				return
 			}
-			res.Files = append(res.Files, fileName)
-			res.Count++
+			epubFile = fileName
 		}
-		if wantPDF {
+
+		runPDF := func() {
 			pdfName := fmt.Sprintf("%s - %s.pdf", cleanTitle, authorDir)
 			pdfPath := filepath.Join(outRoot, pdfName)
 			pdfStart, pdfEnd := 20, 100
 			if wantEpub {
 				pdfStart = 60
 			}
-			emitProgress("pdf", fmt.Sprintf("Montando %s (PDF)…", title), 0, totalPages, pdfStart)
+			reporter.report(taskIdx, "pdf", fmt.Sprintf("Montando %s (PDF)…", title), 0, totalPages, pdfStart)
 
 			pdfChapters := make([]pdf.Chapter, 0, len(chapters))
 			for _, ch := range chapters {
@@ -351,86 +422,97 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 						return
 					}
 					pct := pdfStart + (cur*(pdfEnd-pdfStart))/tot
-					emitProgress("pdf", fmt.Sprintf("Montando %s (PDF) — pág. %d/%d", title, cur, tot), cur, tot, pct)
+					reporter.report(taskIdx, "pdf", fmt.Sprintf("Montando %s (PDF) — pág. %d/%d", title, cur, tot), cur, tot, pct)
 				},
 			}
 			if err := pdf.WriteFile(pdfPath, pdfCfg); err != nil {
-				return err
+				pdfErr = err
+				return
 			}
-			res.Files = append(res.Files, pdfName)
-			res.Count++
+			pdfFile = pdfName
 		}
-		return nil
+
+		if wantEpub && wantPDF {
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				runEpub()
+			}()
+			go func() {
+				defer wg.Done()
+				runPDF()
+			}()
+			wg.Wait()
+		} else if wantEpub {
+			runEpub()
+		} else if wantPDF {
+			runPDF()
+		}
+
+		if epubErr != nil {
+			return nil, epubErr
+		}
+		if pdfErr != nil {
+			return nil, pdfErr
+		}
+		var out []string
+		if epubFile != "" {
+			out = append(out, epubFile)
+		}
+		if pdfFile != "" {
+			out = append(out, pdfFile)
+		}
+		return out, nil
 	}
 
+	type exportTask struct {
+		title       string
+		seriesIndex string
+		volFolder   string
+		volName     string
+		chapters    []domain.ChapterNode
+	}
+
+	var tasks []exportTask
+	upperTitle := strings.ToUpper(strings.TrimSpace(tree.Manga))
 	if mode == domain.EpubModeVolume {
 		for _, vol := range tree.Volumes {
 			if !volMatches(vol) {
 				continue
 			}
-			var chapters []epub.Chapter
-			totalCh := 0
+			var chs []domain.ChapterNode
 			for _, ch := range vol.Chapters {
 				if chMatches(ch) {
-					totalCh++
+					chs = append(chs, ch)
 				}
 			}
-			doneCh := 0
-			for _, ch := range vol.Chapters {
-				if !chMatches(ch) {
-					continue
-				}
-				doneCh++
-				if totalCh > 0 {
-					emitProgress("reading", fmt.Sprintf("Lendo %s (%s)…", ch.Folder, vol.Name), doneCh, totalCh, (doneCh*20)/totalCh)
-				}
-				ec, err := loadChapter(vol.Folder, ch)
-				if err != nil {
-					return res, fmt.Errorf("epub ler %s/%s: %w", vol.Name, ch.Folder, err)
-				}
-				if len(ec.Pages) > 0 {
-					chapters = append(chapters, ec)
-				}
+			if len(chs) == 0 {
+				continue
 			}
-			if len(chapters) > 0 {
-				seriesIdx := extractFirstNumber(vol.Name)
-				volTag := formatVolTag(seriesIdx, vol.Name)
-				title := fmt.Sprintf("%s %s", strings.ToUpper(strings.TrimSpace(tree.Manga)), volTag)
-				if err := writeBook(title, seriesIdx, chapters); err != nil {
-					return res, err
-				}
-			}
+			seriesIdx := extractFirstNumber(vol.Name)
+			volTag := formatVolTag(seriesIdx, vol.Name)
+			tasks = append(tasks, exportTask{
+				title:       fmt.Sprintf("%s %s", upperTitle, volTag),
+				seriesIndex: seriesIdx,
+				volFolder:   vol.Folder,
+				volName:     vol.Name,
+				chapters:    chs,
+			})
 		}
 		if opts.Volume == "" && len(tree.Loose) > 0 {
-			var chapters []epub.Chapter
-			totalCh := 0
+			var chs []domain.ChapterNode
 			for _, ch := range tree.Loose {
 				if chMatches(ch) {
-					totalCh++
+					chs = append(chs, ch)
 				}
 			}
-			doneCh := 0
-			for _, ch := range tree.Loose {
-				if !chMatches(ch) {
-					continue
-				}
-				doneCh++
-				if totalCh > 0 {
-					emitProgress("reading", fmt.Sprintf("Lendo %s…", ch.Folder), doneCh, totalCh, (doneCh*20)/totalCh)
-				}
-				ec, err := loadChapter("", ch)
-				if err != nil {
-					return res, fmt.Errorf("epub ler %s: %w", ch.Folder, err)
-				}
-				if len(ec.Pages) > 0 {
-					chapters = append(chapters, ec)
-				}
-			}
-			if len(chapters) > 0 {
-				title := strings.ToUpper(strings.TrimSpace(tree.Manga))
-				if err := writeBook(title, "1", chapters); err != nil {
-					return res, err
-				}
+			if len(chs) > 0 {
+				tasks = append(tasks, exportTask{
+					title:       upperTitle,
+					seriesIndex: "1",
+					chapters:    chs,
+				})
 			}
 		}
 	} else {
@@ -442,18 +524,14 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				if !chMatches(ch) {
 					continue
 				}
-				emitProgress("reading", fmt.Sprintf("Lendo %s…", ch.Folder), 0, 1, 10)
-				ec, err := loadChapter(vol.Folder, ch)
-				if err != nil {
-					return res, fmt.Errorf("epub ler %s/%s: %w", vol.Name, ch.Folder, err)
-				}
-				if len(ec.Pages) > 0 {
-					chTag := formatCapTag(ch.Number)
-					title := fmt.Sprintf("%s %s", strings.ToUpper(strings.TrimSpace(tree.Manga)), chTag)
-					if err := writeBook(title, ch.Number, []epub.Chapter{ec}); err != nil {
-						return res, err
-					}
-				}
+				chTag := formatCapTag(ch.Number)
+				tasks = append(tasks, exportTask{
+					title:       fmt.Sprintf("%s %s", upperTitle, chTag),
+					seriesIndex: ch.Number,
+					volFolder:   vol.Folder,
+					volName:     vol.Name,
+					chapters:    []domain.ChapterNode{ch},
+				})
 			}
 		}
 		if opts.Volume == "" {
@@ -461,21 +539,149 @@ func (g *EpubGenerator) exportWithStore(st EpubStore, manga string, tree domain.
 				if !chMatches(ch) {
 					continue
 				}
-				emitProgress("reading", fmt.Sprintf("Lendo %s…", ch.Folder), 0, 1, 10)
-				ec, err := loadChapter("", ch)
-				if err != nil {
-					return res, fmt.Errorf("epub ler %s: %w", ch.Folder, err)
-				}
-				if len(ec.Pages) > 0 {
-					chTag := formatCapTag(ch.Number)
-					title := fmt.Sprintf("%s %s", strings.ToUpper(strings.TrimSpace(tree.Manga)), chTag)
-					if err := writeBook(title, ch.Number, []epub.Chapter{ec}); err != nil {
-						return res, err
-					}
-				}
+				chTag := formatCapTag(ch.Number)
+				tasks = append(tasks, exportTask{
+					title:       fmt.Sprintf("%s %s", upperTitle, chTag),
+					seriesIndex: ch.Number,
+					chapters:    []domain.ChapterNode{ch},
+				})
 			}
 		}
 	}
+
+	if len(tasks) == 0 {
+		return res, fmt.Errorf("nenhuma página encontrada para gerar arquivo")
+	}
+
+	reporter = newUnitProgressReporter(len(tasks), opts.OnProgress)
+	taskFiles := make([][]string, len(tasks))
+	var (
+		errMu    sync.Mutex
+		firstErr error
+	)
+	setErr := func(err error) {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
+	}
+	hasErr := func() bool {
+		errMu.Lock()
+		defer errMu.Unlock()
+		return firstErr != nil
+	}
+
+	workers := buildWorkers(len(tasks))
+	taskCh := make(chan int, len(tasks))
+	for i := range tasks {
+		taskCh <- i
+	}
+	close(taskCh)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range taskCh {
+				if hasErr() {
+					return
+				}
+				t := tasks[idx]
+				chapters := make([]epub.Chapter, len(t.chapters))
+				chErrs := make([]error, len(t.chapters))
+
+				// Quando há apenas 1 unidade (ex.: um volume único), lê os capítulos em paralelo.
+				if len(tasks) == 1 && len(t.chapters) > 1 {
+					readWorkers := buildWorkers(len(t.chapters))
+					chIdxCh := make(chan int, len(t.chapters))
+					for ci := range t.chapters {
+						chIdxCh <- ci
+					}
+					close(chIdxCh)
+					var readDone sync.Mutex
+					doneCount := 0
+					var rwg sync.WaitGroup
+					for rw := 0; rw < readWorkers; rw++ {
+						rwg.Add(1)
+						go func() {
+							defer rwg.Done()
+							for ci := range chIdxCh {
+								ch := t.chapters[ci]
+								ec, err := loadChapter(t.volFolder, ch)
+								if err != nil {
+									chErrs[ci] = err
+									continue
+								}
+								chapters[ci] = ec
+								readDone.Lock()
+								doneCount++
+								cur := doneCount
+								readDone.Unlock()
+								label := fmt.Sprintf("Lendo %s…", ch.Folder)
+								if t.volName != "" {
+									label = fmt.Sprintf("Lendo %s (%s)…", ch.Folder, t.volName)
+								}
+								reporter.report(idx, "reading", label, cur, len(t.chapters), (cur*20)/len(t.chapters))
+							}
+						}()
+					}
+					rwg.Wait()
+				} else {
+					for ci, ch := range t.chapters {
+						label := fmt.Sprintf("Lendo %s…", ch.Folder)
+						if t.volName != "" {
+							label = fmt.Sprintf("Lendo %s (%s)…", ch.Folder, t.volName)
+						}
+						reporter.report(idx, "reading", label, ci+1, len(t.chapters), ((ci+1)*20)/len(t.chapters))
+						ec, err := loadChapter(t.volFolder, ch)
+						if err != nil {
+							chErrs[ci] = err
+							break
+						}
+						chapters[ci] = ec
+					}
+				}
+
+				var nonEmpty []epub.Chapter
+				for ci, err := range chErrs {
+					if err != nil {
+						ch := t.chapters[ci]
+						if t.volName != "" {
+							setErr(fmt.Errorf("epub ler %s/%s: %w", t.volName, ch.Folder, err))
+						} else {
+							setErr(fmt.Errorf("epub ler %s: %w", ch.Folder, err))
+						}
+						return
+					}
+					if len(chapters[ci].Pages) > 0 {
+						nonEmpty = append(nonEmpty, chapters[ci])
+					}
+				}
+				if len(nonEmpty) == 0 {
+					reporter.report(idx, "reading", t.title, 1, 1, 100)
+					continue
+				}
+				files, err := writeBook(idx, t.title, t.seriesIndex, nonEmpty)
+				if err != nil {
+					setErr(err)
+					return
+				}
+				taskFiles[idx] = files
+				reporter.report(idx, "reading", t.title, 1, 1, 100)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return res, firstErr
+	}
+	for _, files := range taskFiles {
+		res.Files = append(res.Files, files...)
+	}
+	res.Count = len(res.Files)
 
 	if res.Count == 0 {
 		return res, fmt.Errorf("nenhuma página encontrada para gerar arquivo")

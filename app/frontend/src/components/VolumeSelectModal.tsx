@@ -14,6 +14,7 @@ import {
   Layers,
   Pencil,
   Plus,
+  Scissors,
   Search,
   Trash2,
   X,
@@ -25,6 +26,8 @@ import { useIncremental } from '~/hooks/useIncremental'
 import {
   DEFAULT_VOLUME_FORMAT,
   formatVolumeName,
+  splitChaptersInHalf,
+  splitVolumeName,
   type VolumeNameFormat,
 } from '~/lib/volumeName'
 
@@ -93,10 +96,10 @@ function typicalPerVol(vols: Volume[]): { mode: number; avg: number } | null {
   return { mode, avg }
 }
 
-/** Número real do volume, lido do rótulo/nome (ex.: "Volume 16" → 16). */
+/** Número real do volume, lido do rótulo/nome (ex.: "Volume 16" → 16, "Volume 2.1" → 2.1). */
 function volumeNumberOf(vol: Volume): number | null {
-  const m = (vol.label ?? vol.name).match(/\d+/)
-  return m ? parseInt(m[0], 10) : null
+  const m = (vol.label ?? vol.name).match(/\d+(?:\.\d+)?/)
+  return m ? parseFloat(m[0]) : null
 }
 
 /** Maior número já usado entre os nomes/rótulos dos volumes. */
@@ -386,6 +389,66 @@ export function VolumeSelectModal({
     setSelected((prev) => {
       const next = new Set(prev)
       next.delete(volId)
+      return next
+    })
+    if (editingVolId === volId) setEditingVolId(null)
+  }
+
+  function splitVol(volId: string) {
+    const target = allVolumes.find((v) => v.id === volId)
+    if (!target || target.chapters.length < 2) return
+
+    const sorted = [...target.chapters].sort(
+      (a, b) => parseFloat(a.number) - parseFloat(b.number),
+    )
+    const [firstHalf, secondHalf] = splitChaptersInHalf(sorted)
+    const [name1, name2] = splitVolumeName(target.name)
+    const [label1, label2] = target.label
+      ? splitVolumeName(target.label)
+      : [undefined, undefined]
+    const cover = effectiveCover(target)
+    const wasSelected = selected.has(volId)
+
+    const part1: Volume = {
+      id: `extra-${++extraIdRef.current}`,
+      name: name1,
+      label: label1,
+      chapters: firstHalf,
+      coverImage: cover,
+    }
+    const part2: Volume = {
+      id: `extra-${++extraIdRef.current}`,
+      name: name2,
+      label: label2,
+      chapters: secondHalf,
+      coverImage: cover,
+    }
+
+    if (extraIds.has(volId)) {
+      setExtraVols((prev) => [
+        ...prev.filter((v) => v.id !== volId),
+        part1,
+        part2,
+      ])
+    } else {
+      setRemovedVolIds((prev) => new Set(prev).add(volId))
+      setExtraVols((prev) => [...prev, part1, part2])
+    }
+    setEdits((prev) => {
+      const next = { ...prev }
+      delete next[volId]
+      return next
+    })
+    if (cover !== null) {
+      setCovers((prev) => ({ ...prev, [part1.id]: cover, [part2.id]: cover }))
+    }
+    setSelected((prev) => {
+      const next = new Set(prev)
+      next.delete(volId)
+      if (wasSelected) {
+        next.add(part1.id)
+        next.add(part2.id)
+      }
       return next
     })
     if (editingVolId === volId) setEditingVolId(null)
@@ -811,6 +874,17 @@ export function VolumeSelectModal({
                         <Pencil size={11} aria-hidden="true" />
                         Editar
                       </button>
+                      {vol.chapters.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => splitVol(vol.id)}
+                          className="flex items-center gap-1 rounded-md border border-neutral-700 bg-neutral-800/60 px-2 py-1 text-[10px] text-neutral-300 transition-colors hover:bg-neutral-800"
+                          title={`Dividir em ${splitVolumeName(vol.name).join(' e ')}`}
+                        >
+                          <Scissors size={11} aria-hidden="true" />
+                          Dividir
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => pickCover(vol.id)}

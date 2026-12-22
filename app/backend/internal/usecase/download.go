@@ -64,9 +64,10 @@ type Downloader struct {
 	store PageSaver
 	bus   *EventBus
 
-	repo      JobRepo              // nil = histórico só em memória
-	epubGen   *EpubGenerator       // nil = sem geração automática de EPUB
-	now       func() time.Time     // injetável para testes
+	repo        JobRepo              // nil = histórico só em memória
+	epubGen     *EpubGenerator       // nil = sem geração automática de EPUB
+	buildQueue  *BuildQueue          // nil = executa montagem em goroutine isolada
+	now         func() time.Time     // injetável para testes
 	delay       func() time.Duration // espera entre capítulos no modo sequencial (5s padrão)
 	volumeDelay time.Duration        // espera entre volumes consecutivos (15s padrão)
 	retention   time.Duration        // poda jobs finalizados mais velhos (0 = nunca)
@@ -93,6 +94,10 @@ func WithRepo(r JobRepo) Option { return func(d *Downloader) { d.repo = r } }
 
 // WithEpubGenerator liga o Downloader ao gerador de EPUB automático pós-download.
 func WithEpubGenerator(g *EpubGenerator) Option { return func(d *Downloader) { d.epubGen = g } }
+
+// WithBuildQueue liga o Downloader à fila global de montagem em background,
+// liberando o slot de download imediatamente enquanto o volume é empacotado.
+func WithBuildQueue(q *BuildQueue) Option { return func(d *Downloader) { d.buildQueue = q } }
 
 // WithClock injeta um relógio (testes).
 func WithClock(fn func() time.Time) Option { return func(d *Downloader) { d.now = fn } }
@@ -650,17 +655,17 @@ func (d *Downloader) run(ctx context.Context, src domain.Source, job *domain.Job
 	} else if failed {
 		final = domain.StatusFailed
 	}
-	// Gera o(s) EPUB(s) SOMENTE depois que todos os capítulos do job foram baixados,
-	// garantindo que cada volume fique montado na ordem exata de capítulos e páginas.
-	if final == domain.StatusCompleted {
-		d.maybeBuildEpub(job.ID)
-	}
+	// Marca o download como concluído e libera imediatamente o slot para o próximo
+	// job da fila; a montagem do EPUB/PDF segue em background sem travar novos downloads.
 	d.setJobStatus(job.ID, final)
 	d.persist(job.ID)
 	d.bus.Publish(domain.Event{Type: domain.EventJobDone, JobID: job.ID, Status: final})
+	if final == domain.StatusCompleted {
+		d.scheduleBuild(job.ID)
+	}
 }
 
-func (d *Downloader) maybeBuildEpub(jobID string) {
+func (d *Downloader) scheduleBuild(jobID string) {
 	if d.epubGen == nil {
 		return
 	}
@@ -668,9 +673,36 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 	if err != nil {
 		return
 	}
+	if j.EpubMode == "" || j.EpubMode == domain.EpubModeNone {
+		return
+	}
+	if d.buildQueue != nil {
+		meta := domain.BuildJob{
+			Kind:     "export",
+			WorkName: j.Title,
+			Format:   domain.NormalizeExportFormat(j.ExportFormat),
+			Label:    fmt.Sprintf("Na fila para montar %s…", j.Title),
+		}
+		d.buildQueue.EnqueueCustom(meta, func(_ context.Context, onProgress func(domain.ExportProgress)) ([]string, []string, error) {
+			files, err := d.maybeBuildEpub(jobID, onProgress)
+			return files, nil, err
+		})
+		return
+	}
+	go d.maybeBuildEpub(jobID, nil)
+}
+
+func (d *Downloader) maybeBuildEpub(jobID string, onProgress func(domain.ExportProgress)) ([]string, error) {
+	if d.epubGen == nil {
+		return nil, nil
+	}
+	j, err := d.Get(jobID)
+	if err != nil {
+		return nil, err
+	}
 	mode := j.EpubMode
 	if mode == "" || mode == domain.EpubModeNone {
-		return
+		return nil, nil
 	}
 	dir := j.EpubDirection
 	if dir != domain.EpubDirectionRTL {
@@ -700,9 +732,12 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 		totalUnits = 1
 	}
 
-	lastPct := -1
-	lastPhase := ""
-	lastLabel := ""
+	var (
+		progressMu sync.Mutex
+		lastPct    = -1
+		lastPhase  string
+		lastLabel  string
+	)
 	publishBuild := func(phase, label string, current, total, overallPct int) {
 		if overallPct < 0 {
 			overallPct = 0
@@ -710,12 +745,16 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 		if overallPct > 100 {
 			overallPct = 100
 		}
+		progressMu.Lock()
 		if overallPct == lastPct && phase == lastPhase && label == lastLabel {
+			progressMu.Unlock()
 			return
 		}
 		lastPct = overallPct
 		lastPhase = phase
 		lastLabel = label
+		progressMu.Unlock()
+
 		d.mu.Lock()
 		if job := d.jobs[jobID]; job != nil {
 			job.BuildPhase = phase
@@ -735,6 +774,15 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 			TotalPages: total,
 			Message:    label,
 		})
+		if onProgress != nil {
+			onProgress(domain.ExportProgress{
+				Phase:   phase,
+				Label:   label,
+				Current: current,
+				Total:   total,
+				Percent: overallPct,
+			})
+		}
 	}
 	clearBuild := func() {
 		d.mu.Lock()
@@ -749,57 +797,86 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 	}
 	defer clearBuild()
 
-	unitIdx := 0
-	makeUnitProgress := func(prefix string) func(domain.ExportProgress) {
-		startPct := (unitIdx * 100) / totalUnits
-		endPct := ((unitIdx + 1) * 100) / totalUnits
+	reporter := newUnitProgressReporter(totalUnits, func(p domain.ExportProgress) {
+		publishBuild(p.Phase, p.Label, p.Current, p.Total, p.Percent)
+	})
+	makeUnitProgress := func(idx int, prefix string) func(domain.ExportProgress) {
 		return func(p domain.ExportProgress) {
-			overall := startPct + (p.Percent*(endPct-startPct))/100
 			label := p.Label
 			if prefix != "" && !strings.Contains(label, prefix) {
 				label = prefix + " · " + label
 			}
-			publishBuild(p.Phase, label, p.Current, p.Total, overall)
+			reporter.report(idx, p.Phase, label, p.Current, p.Total, p.Percent)
 		}
 	}
 
 	var allFiles []string
 	var lastErr error
 	if len(vols) > 0 {
-		// Map volume name -> folder name matches storage layout: <title> <vol>
-		for _, v := range vols {
-			volFolder := d.epubGen.cleanName(j.Title + " " + v)
-			publishBuild("reading", fmt.Sprintf("Preparando montagem de %s…", v), unitIdx, totalUnits, (unitIdx*100)/totalUnits)
-			res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
-				Mode:       mode,
-				Direction:  dir,
-				Format:     format,
-				Volume:     volFolder,
-				OnProgress: makeUnitProgress(v),
-			}, j.Metadata)
-			unitIdx++
-			if err != nil {
-				lastErr = err
+		// Salva metadata.json uma única vez antes da montagem paralela dos volumes.
+		if j.Metadata != nil {
+			_ = d.epubGen.SaveMetadata(j.Title, *j.Metadata)
+		}
+		volFiles := make([][]string, len(vols))
+		volErrs := make([]error, len(vols))
+		workers := buildWorkers(len(vols))
+		volCh := make(chan int, len(vols))
+		for i := range vols {
+			volCh <- i
+		}
+		close(volCh)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range volCh {
+					v := vols[i]
+					volFolder := d.epubGen.cleanName(j.Title + " " + v)
+					reporter.report(i, "reading", fmt.Sprintf("Preparando montagem de %s…", v), i, totalUnits, 0)
+					res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
+						Mode:       mode,
+						Direction:  dir,
+						Format:     format,
+						Volume:     volFolder,
+						OnProgress: makeUnitProgress(i, v),
+					}, nil)
+					if err != nil {
+						volErrs[i] = err
+						continue
+					}
+					volFiles[i] = res.Files
+					reporter.report(i, "reading", fmt.Sprintf("Montagem de %s concluída", v), 1, 1, 100)
+					// Arquivo(s) gerado(s) com sucesso: apaga a pasta temporária de imagens deste volume.
+					d.epubGen.CleanupTempVolume(j.Title, volFolder)
+				}
+			}()
+		}
+		wg.Wait()
+
+		for i := range vols {
+			if volErrs[i] != nil {
+				lastErr = volErrs[i]
 				continue
 			}
-			allFiles = append(allFiles, res.Files...)
-			// Arquivo(s) gerado(s) com sucesso: apaga a pasta temporária de imagens deste volume.
-			d.epubGen.CleanupTempVolume(j.Title, volFolder)
+			allFiles = append(allFiles, volFiles[i]...)
 		}
 	}
 	if hasLoose || len(vols) == 0 {
-		publishBuild("reading", "Preparando montagem…", unitIdx, totalUnits, (unitIdx*100)/totalUnits)
+		looseIdx := len(vols)
+		reporter.report(looseIdx, "reading", "Preparando montagem…", looseIdx, totalUnits, 0)
 		res, err := d.epubGen.ExportMangaWithMeta(j.Title, domain.EpubExportOptions{
 			Mode:       mode,
 			Direction:  dir,
 			Format:     format,
-			OnProgress: makeUnitProgress(""),
+			OnProgress: makeUnitProgress(looseIdx, ""),
 		}, j.Metadata)
-		unitIdx++
 		if err != nil {
 			lastErr = err
 		} else {
 			allFiles = append(allFiles, res.Files...)
+			reporter.report(looseIdx, "reading", "Montagem concluída", 1, 1, 100)
 			// Arquivo(s) gerado(s) com sucesso: apaga as pastas temporárias dos capítulos soltos.
 			d.epubGen.CleanupTempLoose(j.Title)
 		}
@@ -822,13 +899,17 @@ func (d *Downloader) maybeBuildEpub(jobID string) {
 			JobID:   jobID,
 			Message: fmt.Sprintf("%d arquivo(s) %s gerado(s)", len(allFiles), formatLabel),
 		})
+		d.persist(jobID)
+		return allFiles, nil
 	} else if lastErr != nil {
 		d.bus.Publish(domain.Event{
 			Type:    domain.EventError,
 			JobID:   jobID,
 			Message: "Exportação: " + lastErr.Error(),
 		})
+		return nil, lastErr
 	}
+	return nil, nil
 }
 
 // acquire pega o slot global (um capítulo por vez). Devolve false se o contexto

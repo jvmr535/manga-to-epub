@@ -160,6 +160,10 @@ export const en = {
     assembleSuccess: 'Created {count} volume file(s) in Volumes/ ({files}). Issues/ preserved.',
     assembleSelectAllReady: 'Select ready',
     assembleClearSelection: 'Clear',
+    assembleSplitVolume: 'Split',
+    assembleSplitVolumeTitle: 'Split into {first} and {second}',
+    assembleUnsplitVolume: 'Merge',
+    assembleUnsplitVolumeTitle: 'Restore {name}',
     assembleClose: 'Close',
   },
 } as const

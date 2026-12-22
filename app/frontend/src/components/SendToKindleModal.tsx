@@ -380,6 +380,31 @@ export function SendToKindleModal({ author, workName, onClose }: SendToKindleMod
 
   const activeConverter = converters.find((c) => c.id === usbCfg.converter)
 
+  const remoteDisabledReason = sendingRemote
+    ? 'Envio em andamento…'
+    : loadingFiles
+      ? 'Carregando arquivos EPUB…'
+      : files.length === 0
+        ? 'Nenhum arquivo .epub encontrado para esta obra.'
+        : selected.size === 0
+          ? 'Selecione ao menos 1 arquivo EPUB para enviar.'
+          : null
+
+  const usbDisabledReason = sendingUsb
+    ? 'Transferência em andamento…'
+    : loadingFiles
+      ? 'Carregando arquivos EPUB…'
+      : files.length === 0
+        ? 'Nenhum arquivo .epub encontrado para esta obra.'
+        : selected.size === 0
+          ? 'Selecione ao menos 1 arquivo EPUB para transferir.'
+          : devices.length === 0
+            ? 'Nenhum Kindle detectado. Conecte via USB e clique em Atualizar, ou informe e salve a pasta manual.'
+            : null
+
+  const activeDisabledReason =
+    tab === 'usb' ? usbDisabledReason : tab === 'remote' ? remoteDisabledReason : null
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-[1px]"
@@ -1081,7 +1106,7 @@ export function SendToKindleModal({ author, workName, onClose }: SendToKindleMod
                             <p className="font-semibold text-ink">
                               {d.name}{' '}
                               <span className="font-normal text-ink-muted">
-                                ({d.transport === 'manual' ? 'pasta manual' : 'USB'})
+                                ({d.transport === 'manual' ? 'pasta manual' : d.transport === 'mtp' ? 'MTP via Calibre' : 'USB'})
                               </span>
                             </p>
                             <p className="text-[11px] text-ink-muted">{d.mountPath}</p>
@@ -1313,53 +1338,78 @@ export function SendToKindleModal({ author, workName, onClose }: SendToKindleMod
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-line bg-surface px-5 py-3">
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            Fechar
-          </Button>
-          {tab === 'remote' ? (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={handleSendRemote}
-              disabled={sendingRemote || selected.size === 0}
-            >
-              {sendingRemote ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : (
-                <Send size={13} />
-              )}
-              {sendingRemote && remoteProgress
-                ? `Enviando ${Math.min(remoteProgress.done + 1, remoteProgress.total)}/${remoteProgress.total}...`
-                : `Enviar ${selected.size} arquivo(s)`}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface px-5 py-3">
+          <div className="min-w-0 flex-1">
+            {activeDisabledReason && !sendingUsb && !sendingRemote && (
+              <p
+                className="flex items-center gap-1.5 text-[11px] text-hanko"
+                role="status"
+              >
+                <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
+                <span className="truncate" title={activeDisabledReason}>
+                  {activeDisabledReason}
+                </span>
+              </p>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={onClose}>
+              Fechar
             </Button>
-          ) : tab === 'web' ? (
-            <a
-              href="https://www.amazon.com/sendtokindle"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-md bg-hanko px-3 py-1.5 text-xs font-semibold text-paper transition-opacity hover:opacity-90"
-            >
-              <ExternalLink size={13} />
-              Abrir Send to Kindle Web
-            </a>
-          ) : (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={handleSendUsb}
-              disabled={sendingUsb || selected.size === 0 || devices.length === 0}
-            >
-              {sendingUsb ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : (
-                <Usb size={13} />
-              )}
-              {sendingUsb && usbProgress
-                ? `Transferindo ${Math.min(usbProgress.done + 1, usbProgress.total)}/${usbProgress.total}...`
-                : `Transferir ${selected.size} arquivo(s)`}
-            </Button>
-          )}
+            {tab === 'remote' ? (
+              <span
+                className="inline-flex"
+                title={remoteDisabledReason ?? undefined}
+              >
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleSendRemote}
+                  disabled={sendingRemote || selected.size === 0}
+                >
+                  {sendingRemote ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Send size={13} />
+                  )}
+                  {sendingRemote && remoteProgress
+                    ? `Enviando ${Math.min(remoteProgress.done + 1, remoteProgress.total)}/${remoteProgress.total}...`
+                    : `Enviar ${selected.size} arquivo(s)`}
+                </Button>
+              </span>
+            ) : tab === 'web' ? (
+              <a
+                href="https://www.amazon.com/sendtokindle"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md bg-hanko px-3 py-1.5 text-xs font-semibold text-paper transition-opacity hover:opacity-90"
+              >
+                <ExternalLink size={13} />
+                Abrir Send to Kindle Web
+              </a>
+            ) : (
+              <span
+                className="inline-flex"
+                title={usbDisabledReason ?? undefined}
+              >
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleSendUsb}
+                  disabled={sendingUsb || selected.size === 0 || devices.length === 0}
+                >
+                  {sendingUsb ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Usb size={13} />
+                  )}
+                  {sendingUsb && usbProgress
+                    ? `Transferindo ${Math.min(usbProgress.done + 1, usbProgress.total)}/${usbProgress.total}...`
+                    : `Transferir ${selected.size} arquivo(s)`}
+                </Button>
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </div>

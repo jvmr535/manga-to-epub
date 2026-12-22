@@ -163,6 +163,10 @@ export const ptBR: Messages = {
     assembleSuccess: '{count} arquivo(s) de volume criado(s) em Volumes/ ({files}). Pasta Issues/ preservada.',
     assembleSelectAllReady: 'Selecionar prontos',
     assembleClearSelection: 'Limpar',
+    assembleSplitVolume: 'Dividir',
+    assembleSplitVolumeTitle: 'Dividir em {first} e {second}',
+    assembleUnsplitVolume: 'Juntar',
+    assembleUnsplitVolumeTitle: 'Voltar para {name}',
     assembleClose: 'Fechar',
   },
 }

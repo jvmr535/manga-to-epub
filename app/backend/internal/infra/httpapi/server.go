@@ -40,6 +40,8 @@ type Deps struct {
 	LibrarySync *usecase.LibrarySync
 	// VolumeAssembler analisa a pasta Issues local contra os trackers e monta volumes em Volumes/.
 	VolumeAssembler *usecase.VolumeAssembler
+	// BuildQueue executa montagens e exportações em background numa fila FIFO.
+	BuildQueue *usecase.BuildQueue
 	// Mounts persiste as montagens de volumes da obra (sobrevivem a fechar o app).
 	Mounts MountStore
 	// KindleRemote sends EPUB files to @kindle.com via SMTP.
@@ -141,6 +143,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/library/assemble/analyze", s.analyzeAssembleVolumes)
 	s.mux.HandleFunc("POST /api/library/assemble/build", s.buildAssembleVolumes)
 	s.mux.HandleFunc("POST /api/library/assemble/build/stream", s.buildAssembleVolumesStream)
+	// Fila de montagem em background (non-blocking)
+	s.mux.HandleFunc("GET /api/builds", s.listBuilds)
+	s.mux.HandleFunc("POST /api/builds/assemble", s.enqueueBuildAssemble)
+	s.mux.HandleFunc("DELETE /api/builds", s.clearBuildHistory)
+	s.mux.HandleFunc("DELETE /api/builds/{id}", s.cancelBuild)
 	// Montagens salvas — persistência dos volumes montados na tela da obra.
 	s.mux.HandleFunc("GET /api/mounts", s.listMounts)
 	s.mux.HandleFunc("DELETE /api/mounts", s.clearMounts)
@@ -289,10 +296,10 @@ func (s *Server) renameChapter(w http.ResponseWriter, r *http.Request) {
 
 type coverReq struct {
 	Volume      string `json:"volume"`
-	Chapter     string `json:"chapter"`     // pasta do capítulo ("" = capa do volume, 1º capítulo)
-	Image       string `json:"image"`       // data URL (qualquer formato); convertido para JPEG
-	Mode        string `json:"mode"`        // "insert" (adicionar, empurra páginas) | "replace" (trocar)
-	Width       int    `json:"width"`       // redimensiona para width×height; 0 = mantém original
+	Chapter     string `json:"chapter"` // pasta do capítulo ("" = capa do volume, 1º capítulo)
+	Image       string `json:"image"`   // data URL (qualquer formato); convertido para JPEG
+	Mode        string `json:"mode"`    // "insert" (adicionar, empurra páginas) | "replace" (trocar)
+	Width       int    `json:"width"`   // redimensiona para width×height; 0 = mantém original
 	Height      int    `json:"height"`
 	FormatKind  string `json:"formatKind"`  // "original" | "kindle" | "custom" (para persistir)
 	FormatLabel string `json:"formatLabel"` // rótulo amigável do formato aplicado
@@ -1165,11 +1172,11 @@ func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
 func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
 	if s.deps.LibrarySync == nil {
 		writeJSON(w, http.StatusOK, domain.LibraryWorkStatus{
-			Volumes:     []string{},
-			Issues:      []string{},
-			Formats:     []string{},
-			EpubVolumes: []string{},
-			PdfVolumes:  []string{},
+			Volumes:        []string{},
+			Issues:         []string{},
+			Formats:        []string{},
+			EpubVolumes:    []string{},
+			PdfVolumes:     []string{},
 			EpubIssues:     []string{},
 			PdfIssues:      []string{},
 			VolumeChapters: map[string][]string{},
@@ -1277,6 +1284,56 @@ func (s *Server) buildAssembleVolumesStream(w http.ResponseWriter, r *http.Reque
 		"type":   "done",
 		"result": res,
 	})
+}
+
+func (s *Server) listBuilds(w http.ResponseWriter, r *http.Request) {
+	if s.deps.BuildQueue == nil {
+		writeJSON(w, http.StatusOK, []domain.BuildJob{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.deps.BuildQueue.List())
+}
+
+func (s *Server) enqueueBuildAssemble(w http.ResponseWriter, r *http.Request) {
+	if s.deps.BuildQueue == nil {
+		writeError(w, http.StatusNotImplemented, "build queue unavailable")
+		return
+	}
+	var req domain.VolumeBuildRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Author) == "" || strings.TrimSpace(req.WorkName) == "" || len(req.Volumes) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.Format == "" && s.deps.Settings != nil {
+		req.Format = s.deps.Settings.EpubSettings().Format
+	}
+	job, err := s.deps.BuildQueue.EnqueueAssemble(req)
+	if err != nil {
+		writeUseErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) cancelBuild(w http.ResponseWriter, r *http.Request) {
+	if s.deps.BuildQueue == nil {
+		writeError(w, http.StatusNotImplemented, "build queue unavailable")
+		return
+	}
+	if err := s.deps.BuildQueue.Cancel(r.PathValue("id")); err != nil {
+		writeUseErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) clearBuildHistory(w http.ResponseWriter, r *http.Request) {
+	if s.deps.BuildQueue == nil {
+		writeJSON(w, http.StatusOK, map[string]int{"removed": 0})
+		return
+	}
+	removed := s.deps.BuildQueue.ClearHistory()
+	writeJSON(w, http.StatusOK, map[string]int{"removed": removed})
 }
 
 // exportFolderEpub gera EPUB(s) para uma pasta arbitrária de mangá no disco.

@@ -1,8 +1,9 @@
 // Card de volume individual - nome editável, capa manual, capítulos como chips, pull-next.
 
 import { useRef, useState, type ChangeEvent } from 'react'
-import { ArrowRight, ImagePlus, Trash2, X } from 'lucide-react'
+import { ArrowRight, ImagePlus, Scissors, Trash2, X } from 'lucide-react'
 import type { Chapter } from '~/api/client'
+import { splitVolumeName } from '~/lib/volumeName'
 
 /** Estado local de um volume no VolumeBuilder. */
 export interface Volume {
@@ -51,6 +52,8 @@ interface VolumeCardProps {
   onRemoveChapter: (chapterId: string) => void
   onCoverChange: (dataUrl: string | null) => void
   onRemove: () => void
+  /** Divide o volume pela metade (X.1 e X.2). */
+  onSplit?: () => void
   /** Puxa os próximos n capítulos não atribuídos para este volume. */
   onPullNext: (n: number) => void
 }
@@ -62,6 +65,7 @@ export function VolumeCard({
   onRemoveChapter,
   onCoverChange,
   onRemove,
+  onSplit,
   onPullNext,
 }: VolumeCardProps) {
   const fileRef = useRef<HTMLInputElement>(null)
@@ -117,15 +121,29 @@ export function VolumeCard({
             <span className="italic text-neutral-700">vazio</span>
           )}
         </span>
-        <button
-          onClick={onRemove}
-          type="button"
-          className="ml-auto flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-neutral-600 transition-colors hover:bg-red-950/40 hover:text-red-400"
-          aria-label={`Remover volume ${volume.name}`}
-        >
-          <Trash2 size={13} aria-hidden="true" />
-          Remover
-        </button>
+        <div className="ml-auto flex items-center gap-1">
+          {onSplit && count >= 2 && (
+            <button
+              onClick={onSplit}
+              type="button"
+              className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-200"
+              title={`Dividir em ${splitVolumeName(volume.name).join(' e ')}`}
+              aria-label={`Dividir volume ${volume.name}`}
+            >
+              <Scissors size={13} aria-hidden="true" />
+              Dividir
+            </button>
+          )}
+          <button
+            onClick={onRemove}
+            type="button"
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-neutral-600 transition-colors hover:bg-red-950/40 hover:text-red-400"
+            aria-label={`Remover volume ${volume.name}`}
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            Remover
+          </button>
+        </div>
       </div>
 
       {/* Corpo do card */}

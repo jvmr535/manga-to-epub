@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"manga-to-epub/internal/domain"
 	"manga-to-epub/internal/infra/epub"
@@ -234,7 +235,7 @@ func (a *VolumeAssembler) Build(ctx context.Context, req domain.VolumeBuildReque
 
 // BuildWithProgress behaves like Build and optionally reports incremental progress
 // as local chapters are read and volume EPUB/PDF files are assembled.
-func (a *VolumeAssembler) BuildWithProgress(_ context.Context, req domain.VolumeBuildRequest, onProgress func(domain.ExportProgress)) (domain.VolumeBuildResult, error) {
+func (a *VolumeAssembler) BuildWithProgress(ctx context.Context, req domain.VolumeBuildRequest, onProgress func(domain.ExportProgress)) (domain.VolumeBuildResult, error) {
 	if len(req.Volumes) == 0 {
 		return domain.VolumeBuildResult{}, fmt.Errorf("nenhum volume selecionado para montagem")
 	}
@@ -265,244 +266,381 @@ func (a *VolumeAssembler) BuildWithProgress(_ context.Context, req domain.Volume
 		Files:           []string{},
 		IssuesPreserved: true,
 	}
-	skippedSet := map[string]bool{}
 	totalVols := len(req.Volumes)
-	lastPct := -1
-	lastPhase := ""
-	lastLabel := ""
-	emit := func(phase, label string, current, total, percent int) {
+	reporter := newUnitProgressReporter(totalVols, func(p domain.ExportProgress) {
 		if onProgress == nil {
 			return
 		}
-		if percent < 0 {
-			percent = 0
+		if p.Phase != "sync" && p.Phase != "done" && p.Percent > 96 {
+			p.Percent = 96
 		}
-		if percent > 100 {
-			percent = 100
-		}
-		if percent == lastPct && phase == lastPhase && label == lastLabel {
+		onProgress(p)
+	})
+	emitFinal := func(phase, label string, percent int) {
+		if onProgress == nil {
 			return
 		}
-		lastPct = percent
-		lastPhase = phase
-		lastLabel = label
 		onProgress(domain.ExportProgress{
 			Phase:   phase,
 			Label:   label,
-			Current: current,
-			Total:   total,
+			Current: 1,
+			Total:   1,
 			Percent: percent,
 		})
 	}
 
-	for vi, vol := range req.Volumes {
-		volStart := (vi * 96) / totalVols
-		volEnd := ((vi + 1) * 96) / totalVols
-		volSpan := volEnd - volStart
-		if volSpan < 1 {
-			volSpan = 1
+	volFiles := make([][]string, totalVols)
+	volSkipped := make([][]string, totalVols)
+	var (
+		errMu    sync.Mutex
+		firstErr error
+	)
+	setErr := func(e error) {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
 		}
-		readEnd := volStart + (volSpan*40)/100
-		seriesIdxPreview := extractFirstNumber(vol.Number)
-		if seriesIdxPreview == "" {
-			seriesIdxPreview = extractFirstNumber(vol.Label)
-		}
-		volTagPreview := formatVolTag(seriesIdxPreview, vol.Label)
-
-		chNums := make([]string, 0, len(vol.Chapters))
-		seenCh := map[string]bool{}
-		for _, raw := range vol.Chapters {
-			norm := normalizeNum(raw)
-			if norm == "" || seenCh[norm] {
-				continue
-			}
-			seenCh[norm] = true
-			chNums = append(chNums, norm)
-		}
-		sortNumStrings(chNums)
-
-		var chapters []epub.Chapter
-		var fallbackMeta epub.BookMetadata
-		hasFallbackMeta := false
-
-		for ci, num := range chNums {
-			readPct := volStart
-			if len(chNums) > 0 {
-				readPct = volStart + ((ci)*(readEnd-volStart))/len(chNums)
-			}
-			emit("reading", fmt.Sprintf("Lendo Cap %s (%s)…", num, volTagPreview), ci+1, len(chNums), readPct)
-			epubPath, ok := localByNum[num]
-			if !ok {
-				if !skippedSet[num] {
-					skippedSet[num] = true
-					res.SkippedChapters = append(res.SkippedChapters, num)
-				}
-				continue
-			}
-			meta, pages, err := epub.ReadPages(epubPath)
-			if err != nil {
-				return res, fmt.Errorf("ler capítulo %s: %w", num, err)
-			}
-			if !hasFallbackMeta {
-				fallbackMeta = meta
-				hasFallbackMeta = true
-			}
-			if len(pages) > 0 {
-				chapters = append(chapters, epub.Chapter{
-					Title: "Cap " + num,
-					Pages: pages,
-				})
-			}
-		}
-
-		if len(chapters) == 0 {
-			continue
-		}
-
-		seriesIdx := extractFirstNumber(vol.Number)
-		if seriesIdx == "" {
-			seriesIdx = extractFirstNumber(vol.Label)
-		}
-		volTag := formatVolTag(seriesIdx, vol.Label)
-		bookTitle := fmt.Sprintf("%s %s", strings.ToUpper(workTitle), volTag)
-		cleanTitle := a.cleanName(bookTitle)
-		totalPages := 0
-		for _, ch := range chapters {
-			totalPages += len(ch.Pages)
-		}
-
-		authors, artists, subjects := fallbackMeta.Authors, fallbackMeta.Artists, fallbackMeta.Subjects
-		description, date, publisher, language := fallbackMeta.Description, fallbackMeta.Date, fallbackMeta.Publisher, fallbackMeta.Language
-		bookID := ""
-		if req.Metadata != nil {
-			if len(req.Metadata.Authors) > 0 {
-				authors = req.Metadata.Authors
-			}
-			if len(req.Metadata.Artists) > 0 {
-				artists = req.Metadata.Artists
-			}
-			if req.Metadata.Description != "" {
-				description = req.Metadata.Description
-			}
-			if req.Metadata.Year > 0 {
-				date = strconv.Itoa(req.Metadata.Year)
-			}
-			if req.Metadata.Publisher != "" {
-				publisher = req.Metadata.Publisher
-			}
-			if req.Metadata.Language != "" {
-				language = req.Metadata.Language
-			}
-			if len(req.Metadata.Tags) > 0 {
-				subjects = append([]string{}, req.Metadata.Tags...)
-				if req.Metadata.Demographic != "" {
-					subjects = append(subjects, req.Metadata.Demographic)
-				}
-			}
-			if req.Metadata.MangaID != "" && seriesIdx != "" {
-				bookID = fmt.Sprintf("urn:mangadex:%s:volume:%s", req.Metadata.MangaID, seriesIdx)
-			}
-		}
-		if len(authors) == 0 && strings.TrimSpace(req.Author) != "" {
-			authors = []string{strings.TrimSpace(req.Author)}
-		}
-		if language == "" {
-			language = "pt-BR"
-		}
-
-		if wantEpub {
-			fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
-			outPath := filepath.Join(outRoot, fileName)
-			epubStart, epubEnd := readEnd, volEnd
-			if wantPDF {
-				epubEnd = readEnd + (volEnd-readEnd)/2
-			}
-			emit("epub", fmt.Sprintf("Montando %s (EPUB)…", volTag), 0, totalPages, epubStart)
-			cfg := epub.BookConfig{
-				ID:          bookID,
-				Title:       bookTitle,
-				Series:      workTitle,
-				SeriesIndex: seriesIdx,
-				Authors:     authors,
-				Artists:     artists,
-				Description: description,
-				Date:        date,
-				Publisher:   publisher,
-				Subjects:    subjects,
-				Language:    language,
-				Direction:   dir,
-				Chapters:    chapters,
-				OnProgress: func(cur, tot int) {
-					if tot <= 0 {
-						return
-					}
-					pct := epubStart + (cur*(epubEnd-epubStart))/tot
-					emit("epub", fmt.Sprintf("Montando %s (EPUB) — pág. %d/%d", volTag, cur, tot), cur, tot, pct)
-				},
-			}
-			if err := epub.WriteFile(outPath, cfg); err != nil {
-				return res, err
-			}
-			res.Files = append(res.Files, fileName)
-			res.Count++
-		}
-
-		if wantPDF {
-			pdfName := fmt.Sprintf("%s - %s.pdf", cleanTitle, authorDir)
-			pdfPath := filepath.Join(outRoot, pdfName)
-			pdfStart, pdfEnd := readEnd, volEnd
-			if wantEpub {
-				pdfStart = readEnd + (volEnd-readEnd)/2
-			}
-			emit("pdf", fmt.Sprintf("Montando %s (PDF)…", volTag), 0, totalPages, pdfStart)
-			pdfChapters := make([]pdf.Chapter, 0, len(chapters))
-			for _, ch := range chapters {
-				pages := make([]pdf.Page, 0, len(ch.Pages))
-				for _, p := range ch.Pages {
-					pages = append(pages, pdf.Page{Name: p.Name, Data: p.Data})
-				}
-				pdfChapters = append(pdfChapters, pdf.Chapter{Title: ch.Title, Pages: pages})
-			}
-			pdfCfg := pdf.BookConfig{
-				Title:       bookTitle,
-				Series:      workTitle,
-				SeriesIndex: seriesIdx,
-				Authors:     authors,
-				Artists:     artists,
-				Description: description,
-				Date:        date,
-				Publisher:   publisher,
-				Subjects:    subjects,
-				Language:    language,
-				Chapters:    pdfChapters,
-				OnProgress: func(cur, tot int) {
-					if tot <= 0 {
-						return
-					}
-					pct := pdfStart + (cur*(pdfEnd-pdfStart))/tot
-					emit("pdf", fmt.Sprintf("Montando %s (PDF) — pág. %d/%d", volTag, cur, tot), cur, tot, pct)
-				},
-			}
-			if err := pdf.WriteFile(pdfPath, pdfCfg); err != nil {
-				return res, err
-			}
-			res.Files = append(res.Files, pdfName)
-			res.Count++
-		}
+		errMu.Unlock()
+	}
+	hasErr := func() bool {
+		errMu.Lock()
+		defer errMu.Unlock()
+		return firstErr != nil
 	}
 
+	workers := buildWorkers(totalVols)
+	volCh := make(chan int, totalVols)
+	for vi := range req.Volumes {
+		volCh <- vi
+	}
+	close(volCh)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for vi := range volCh {
+				if hasErr() {
+					return
+				}
+				if err := ctx.Err(); err != nil {
+					setErr(err)
+					return
+				}
+				vol := req.Volumes[vi]
+				seriesIdx := extractFirstNumber(vol.Number)
+				if seriesIdx == "" {
+					seriesIdx = extractFirstNumber(vol.Label)
+				}
+				volTag := formatVolTag(seriesIdx, vol.Label)
+
+				chNums := make([]string, 0, len(vol.Chapters))
+				seenCh := map[string]bool{}
+				for _, raw := range vol.Chapters {
+					norm := normalizeNum(raw)
+					if norm == "" || seenCh[norm] {
+						continue
+					}
+					seenCh[norm] = true
+					chNums = append(chNums, norm)
+				}
+				sortNumStrings(chNums)
+
+				readResults := make([]struct {
+					meta    epub.BookMetadata
+					pages   []epub.Page
+					skipped bool
+					err     error
+				}, len(chNums))
+
+				readOne := func(ci int) {
+					num := chNums[ci]
+					epubPath, ok := localByNum[num]
+					if !ok {
+						readResults[ci].skipped = true
+						return
+					}
+					meta, pages, err := epub.ReadPages(epubPath)
+					if err != nil {
+						readResults[ci].err = fmt.Errorf("ler capítulo %s: %w", num, err)
+						return
+					}
+					readResults[ci].meta = meta
+					readResults[ci].pages = pages
+				}
+
+				if totalVols == 1 && len(chNums) > 1 {
+					readWorkers := buildWorkers(len(chNums))
+					ciCh := make(chan int, len(chNums))
+					for ci := range chNums {
+						ciCh <- ci
+					}
+					close(ciCh)
+					var doneMu sync.Mutex
+					doneCount := 0
+					var rwg sync.WaitGroup
+					for rw := 0; rw < readWorkers; rw++ {
+						rwg.Add(1)
+						go func() {
+							defer rwg.Done()
+							for ci := range ciCh {
+								if ctx.Err() != nil {
+									return
+								}
+								readOne(ci)
+								doneMu.Lock()
+								doneCount++
+								cur := doneCount
+								doneMu.Unlock()
+								reporter.report(vi, "reading", fmt.Sprintf("Lendo Cap %s (%s)…", chNums[ci], volTag), cur, len(chNums), (cur*40)/len(chNums))
+							}
+						}()
+					}
+					rwg.Wait()
+				} else {
+					for ci, num := range chNums {
+						if err := ctx.Err(); err != nil {
+							setErr(err)
+							return
+						}
+						readPct := 0
+						if len(chNums) > 0 {
+							readPct = (ci * 40) / len(chNums)
+						}
+						reporter.report(vi, "reading", fmt.Sprintf("Lendo Cap %s (%s)…", num, volTag), ci+1, len(chNums), readPct)
+						readOne(ci)
+						if readResults[ci].err != nil {
+							break
+						}
+					}
+				}
+
+				var chapters []epub.Chapter
+				var fallbackMeta epub.BookMetadata
+				hasFallbackMeta := false
+				for ci, num := range chNums {
+					rr := readResults[ci]
+					if rr.err != nil {
+						setErr(rr.err)
+						return
+					}
+					if rr.skipped {
+						volSkipped[vi] = append(volSkipped[vi], num)
+						continue
+					}
+					if !hasFallbackMeta {
+						fallbackMeta = rr.meta
+						hasFallbackMeta = true
+					}
+					if len(rr.pages) > 0 {
+						chapters = append(chapters, epub.Chapter{
+							Title: "Cap " + num,
+							Pages: rr.pages,
+						})
+					}
+				}
+
+				if len(chapters) == 0 {
+					reporter.report(vi, "reading", volTag, 1, 1, 100)
+					continue
+				}
+
+				bookTitle := fmt.Sprintf("%s %s", strings.ToUpper(workTitle), volTag)
+				cleanTitle := a.cleanName(bookTitle)
+				totalPages := 0
+				for _, ch := range chapters {
+					totalPages += len(ch.Pages)
+				}
+
+				authors, artists, subjects := fallbackMeta.Authors, fallbackMeta.Artists, fallbackMeta.Subjects
+				description, date, publisher, language := fallbackMeta.Description, fallbackMeta.Date, fallbackMeta.Publisher, fallbackMeta.Language
+				bookID := ""
+				if req.Metadata != nil {
+					if len(req.Metadata.Authors) > 0 {
+						authors = req.Metadata.Authors
+					}
+					if len(req.Metadata.Artists) > 0 {
+						artists = req.Metadata.Artists
+					}
+					if req.Metadata.Description != "" {
+						description = req.Metadata.Description
+					}
+					if req.Metadata.Year > 0 {
+						date = strconv.Itoa(req.Metadata.Year)
+					}
+					if req.Metadata.Publisher != "" {
+						publisher = req.Metadata.Publisher
+					}
+					if req.Metadata.Language != "" {
+						language = req.Metadata.Language
+					}
+					if len(req.Metadata.Tags) > 0 {
+						subjects = append([]string{}, req.Metadata.Tags...)
+						if req.Metadata.Demographic != "" {
+							subjects = append(subjects, req.Metadata.Demographic)
+						}
+					}
+					if req.Metadata.MangaID != "" && seriesIdx != "" {
+						bookID = fmt.Sprintf("urn:mangadex:%s:volume:%s", req.Metadata.MangaID, seriesIdx)
+					}
+				}
+				if len(authors) == 0 && strings.TrimSpace(req.Author) != "" {
+					authors = []string{strings.TrimSpace(req.Author)}
+				}
+				if language == "" {
+					language = "pt-BR"
+				}
+
+				var epubFile, pdfFile string
+				var epubErr, pdfErr error
+
+				runEpub := func() {
+					fileName := fmt.Sprintf("%s - %s.epub", cleanTitle, authorDir)
+					outPath := filepath.Join(outRoot, fileName)
+					epubStart, epubEnd := 40, 100
+					if wantPDF {
+						epubEnd = 70
+					}
+					reporter.report(vi, "epub", fmt.Sprintf("Montando %s (EPUB)…", volTag), 0, totalPages, epubStart)
+					cfg := epub.BookConfig{
+						ID:          bookID,
+						Title:       bookTitle,
+						Series:      workTitle,
+						SeriesIndex: seriesIdx,
+						Authors:     authors,
+						Artists:     artists,
+						Description: description,
+						Date:        date,
+						Publisher:   publisher,
+						Subjects:    subjects,
+						Language:    language,
+						Direction:   dir,
+						Chapters:    chapters,
+						OnProgress: func(cur, tot int) {
+							if tot <= 0 {
+								return
+							}
+							pct := epubStart + (cur*(epubEnd-epubStart))/tot
+							reporter.report(vi, "epub", fmt.Sprintf("Montando %s (EPUB) — pág. %d/%d", volTag, cur, tot), cur, tot, pct)
+						},
+					}
+					if err := epub.WriteFile(outPath, cfg); err != nil {
+						epubErr = err
+						return
+					}
+					epubFile = fileName
+				}
+
+				runPDF := func() {
+					pdfName := fmt.Sprintf("%s - %s.pdf", cleanTitle, authorDir)
+					pdfPath := filepath.Join(outRoot, pdfName)
+					pdfStart, pdfEnd := 40, 100
+					if wantEpub {
+						pdfStart = 70
+					}
+					reporter.report(vi, "pdf", fmt.Sprintf("Montando %s (PDF)…", volTag), 0, totalPages, pdfStart)
+					pdfChapters := make([]pdf.Chapter, 0, len(chapters))
+					for _, ch := range chapters {
+						pages := make([]pdf.Page, 0, len(ch.Pages))
+						for _, p := range ch.Pages {
+							pages = append(pages, pdf.Page{Name: p.Name, Data: p.Data})
+						}
+						pdfChapters = append(pdfChapters, pdf.Chapter{Title: ch.Title, Pages: pages})
+					}
+					pdfCfg := pdf.BookConfig{
+						Title:       bookTitle,
+						Series:      workTitle,
+						SeriesIndex: seriesIdx,
+						Authors:     authors,
+						Artists:     artists,
+						Description: description,
+						Date:        date,
+						Publisher:   publisher,
+						Subjects:    subjects,
+						Language:    language,
+						Chapters:    pdfChapters,
+						OnProgress: func(cur, tot int) {
+							if tot <= 0 {
+								return
+							}
+							pct := pdfStart + (cur*(pdfEnd-pdfStart))/tot
+							reporter.report(vi, "pdf", fmt.Sprintf("Montando %s (PDF) — pág. %d/%d", volTag, cur, tot), cur, tot, pct)
+						},
+					}
+					if err := pdf.WriteFile(pdfPath, pdfCfg); err != nil {
+						pdfErr = err
+						return
+					}
+					pdfFile = pdfName
+				}
+
+				if wantEpub && wantPDF {
+					var fwg sync.WaitGroup
+					fwg.Add(2)
+					go func() {
+						defer fwg.Done()
+						runEpub()
+					}()
+					go func() {
+						defer fwg.Done()
+						runPDF()
+					}()
+					fwg.Wait()
+				} else if wantEpub {
+					runEpub()
+				} else if wantPDF {
+					runPDF()
+				}
+
+				if epubErr != nil {
+					setErr(epubErr)
+					return
+				}
+				if pdfErr != nil {
+					setErr(pdfErr)
+					return
+				}
+				if epubFile != "" {
+					volFiles[vi] = append(volFiles[vi], epubFile)
+				}
+				if pdfFile != "" {
+					volFiles[vi] = append(volFiles[vi], pdfFile)
+				}
+				reporter.report(vi, "reading", volTag, 1, 1, 100)
+			}
+		}()
+	}
+	wg.Wait()
+
+	skippedSet := map[string]bool{}
+	for _, list := range volSkipped {
+		for _, num := range list {
+			if !skippedSet[num] {
+				skippedSet[num] = true
+				res.SkippedChapters = append(res.SkippedChapters, num)
+			}
+		}
+	}
+	for _, files := range volFiles {
+		res.Files = append(res.Files, files...)
+	}
+	res.Count = len(res.Files)
 	if len(res.SkippedChapters) > 0 {
 		sortNumStrings(res.SkippedChapters)
+	}
+	if firstErr != nil {
+		return res, firstErr
 	}
 	if res.Count == 0 {
 		return res, fmt.Errorf("nenhum volume pôde ser montado com os capítulos locais")
 	}
 
 	if a.sync != nil {
-		emit("sync", "Atualizando biblioteca…", 0, 1, 98)
+		emitFinal("sync", "Atualizando biblioteca…", 98)
 		_, _ = a.sync.Sync()
 	}
-	emit("done", "Montagem concluída!", 1, 1, 100)
+	emitFinal("done", "Montagem concluída!", 100)
 	return res, nil
 }
 
