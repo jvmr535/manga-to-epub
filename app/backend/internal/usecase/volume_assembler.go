@@ -101,6 +101,13 @@ func (a *VolumeAssembler) Analyze(ctx context.Context, req VolumeAnalyzeRequest)
 	epubVols, pdfVols, _ := scanBookTags(volDir, volTagRe, false)
 	existingVols := mergeSortedNums(epubVols, pdfVols)
 	existingVolSet := toSet(existingVols)
+	// Consider a split volume (e.g. "2.1" or "2.2") as satisfying parent volume "2"
+	// so the analyzer does not treat it as missing when at least one half exists.
+	for _, ev := range existingVols {
+		if base, _, ok := strings.Cut(ev, "."); ok && base != "" {
+			existingVolSet[base] = true
+		}
+	}
 
 	lang := strings.TrimSpace(req.Lang)
 	if lang != "en" {

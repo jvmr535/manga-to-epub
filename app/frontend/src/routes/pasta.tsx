@@ -323,7 +323,8 @@ function findMissingInts(nums: string[]): number[] {
     new Set(
       nums
         .map((n) => Number(n))
-        .filter((n) => Number.isInteger(n) && n > 0),
+        .filter((n) => Number.isFinite(n) && n >= 1)
+        .map((n) => Math.floor(n)),
     ),
   ).sort((a, b) => a - b)
   if (ints.length < 2) return []
